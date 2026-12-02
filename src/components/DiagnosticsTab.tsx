@@ -1,17 +1,11 @@
-import { Download, Trash2, Upload } from 'lucide-react';
+import { ChevronDown, Download, Trash2, Upload } from 'lucide-react';
 import type React from 'react';
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { ClickSpark, GlareHover, SpotlightCard } from '@/components/react-bits';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import {
   Table,
@@ -64,6 +58,8 @@ export const DiagnosticsTab: React.FC<DiagnosticsTabProps> = ({
   onClearTraces,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [hidOpen, setHidOpen] = useState<boolean>(false);
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(false);
 
   function exportCurrentProfile() {
     const profile: SavedV2XProfile = {
@@ -160,12 +156,7 @@ export const DiagnosticsTab: React.FC<DiagnosticsTabProps> = ({
             Onboard Profile &amp; Quick Presets
           </CardTitle>
           <CardDescription>
-            DeathAdder V2 X HyperSpeed stores 1 onboard memory profile slot (
-            <code className="rounded bg-background/70 px-1.5 py-0.5 font-mono text-xs text-foreground">
-              0x05/0x81
-            </code>{' '}
-            = {snapshot.profileCount}). Back up your full configuration as JSON or push a complete
-            preset to hardware.
+            Onboard memory slot ({snapshot.profileCount}) — back up JSON or flash a preset.
           </CardDescription>
         </CardHeader>
 
@@ -227,182 +218,236 @@ export const DiagnosticsTab: React.FC<DiagnosticsTabProps> = ({
         </CardContent>
       </SpotlightCard>
 
-      <Card className="min-w-0 border-border bg-card py-5 shadow-[0_1px_2px_0_rgba(0,0,0,0.35),0_18px_36px_-24px_rgba(0,0,0,0.6)]">
-        <CardHeader className="px-6">
-          <CardTitle className="font-display text-base font-semibold text-foreground">
-            Windows HID Interface Discovery ({transportName})
-          </CardTitle>
-          <CardDescription>
-            Razer DeathAdder V2 X HyperSpeed (
-            <code className="rounded bg-background/70 px-1.5 py-0.5 font-mono text-xs text-foreground">
-              VID 0x1532 / PID 0x009C
-            </code>
-            ) exposes its 91-byte Razer Feature Report endpoint on{' '}
-            <code className="rounded bg-background/70 px-1.5 py-0.5 font-mono text-xs text-foreground">
-              MI_00
-            </code>{' '}
-            (
-            <code className="rounded bg-background/70 px-1.5 py-0.5 font-mono text-xs text-foreground">
-              UsagePage 0x0001 / Usage 0x0002
-            </code>
-            ). Standard Windows Chromium WebHID blocks Top-Level Mouse collections, so the Local
-            Windows HID Bridge communicates with{' '}
-            <code className="rounded bg-background/70 px-1.5 py-0.5 font-mono text-xs text-foreground">
-              MI_00
-            </code>{' '}
-            directly without elevation.
-          </CardDescription>
-        </CardHeader>
+      <Collapsible open={hidOpen} onOpenChange={setHidOpen}>
+        <Card className="min-w-0 border-border bg-card py-0 shadow-[0_1px_2px_0_rgba(0,0,0,0.35),0_18px_36px_-24px_rgba(0,0,0,0.6)]">
+          <CollapsibleTrigger asChild>
+            <button
+              type="button"
+              className="flex w-full items-center justify-between gap-3 rounded-xl px-6 py-4 text-left transition-colors hover:bg-white/[0.03] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+                <span className="font-display text-base font-semibold text-foreground">
+                  Windows HID Interface Discovery ({transportName})
+                </span>
+                <Badge
+                  variant="outline"
+                  className="border-border/80 bg-background/70 font-mono text-xs text-muted-foreground tabular-nums"
+                >
+                  {endpoints.length} {endpoints.length === 1 ? 'endpoint' : 'endpoints'}
+                </Badge>
+              </div>
+              <ChevronDown
+                className={`size-4 shrink-0 text-muted-foreground transition-transform duration-200 ${
+                  hidOpen ? 'rotate-180' : ''
+                }`}
+                aria-hidden="true"
+              />
+            </button>
+          </CollapsibleTrigger>
 
-        <CardContent className="px-6">
-          <div className="rounded-lg border border-border/80 bg-background/50">
-            <Table className="font-mono text-xs tabular-nums">
-              <TableHeader>
-                <TableRow className="border-border hover:bg-transparent">
-                  {['UsagePage', 'Usage', 'FeatureLen', 'InLen', 'OutLen', 'Role'].map((col) => (
-                    <TableHead
-                      key={col}
-                      className="px-3 py-2.5 font-sans text-xs font-semibold text-muted-foreground"
-                    >
-                      {col}
-                    </TableHead>
-                  ))}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {endpoints.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={6} className="px-3 py-3 text-muted-foreground">
-                      No live Windows endpoint enumeration available in current transport mode.
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  endpoints.map((ep) => (
-                    <TableRow
-                      key={
-                        ep.path ||
-                        `${ep.vendorId}-${ep.productId}-${ep.usagePage}-${ep.usage}-${ep.featureReportByteLength}-${ep.inputReportByteLength}-${ep.outputReportByteLength}-${ep.productName}`
-                      }
-                      className="border-border/70"
-                    >
-                      <TableCell className="px-3 py-2.5">
-                        0x{ep.usagePage.toString(16).padStart(4, '0').toUpperCase()}
-                      </TableCell>
-                      <TableCell className="px-3 py-2.5">
-                        0x{ep.usage.toString(16).padStart(4, '0').toUpperCase()}
-                      </TableCell>
-                      <TableCell className="px-3 py-2.5">
-                        {ep.featureReportByteLength === 91 ? (
-                          <Badge
-                            variant="outline"
-                            className="gap-1.5 border-primary/50 bg-primary/12 font-mono text-xs text-[#dffbd9]"
+          <CollapsibleContent className="border-t border-border/70 py-4">
+            <CardHeader className="px-6 pb-3">
+              <CardDescription>
+                Razer DeathAdder V2 X HyperSpeed (
+                <code className="rounded bg-background/70 px-1.5 py-0.5 font-mono text-xs text-foreground">
+                  VID 0x1532 / PID 0x009C
+                </code>
+                ) exposes its 91-byte Razer Feature Report endpoint on{' '}
+                <code className="rounded bg-background/70 px-1.5 py-0.5 font-mono text-xs text-foreground">
+                  MI_00
+                </code>{' '}
+                (
+                <code className="rounded bg-background/70 px-1.5 py-0.5 font-mono text-xs text-foreground">
+                  UsagePage 0x0001 / Usage 0x0002
+                </code>
+                ).
+              </CardDescription>
+            </CardHeader>
+
+            <CardContent className="px-6">
+              <div className="overflow-x-auto rounded-lg border border-border/80 bg-background/50">
+                <Table className="font-mono text-xs tabular-nums">
+                  <TableHeader>
+                    <TableRow className="border-border hover:bg-transparent">
+                      {['UsagePage', 'Usage', 'FeatureLen', 'InLen', 'OutLen', 'Role'].map(
+                        (col) => (
+                          <TableHead
+                            key={col}
+                            className="px-3 py-2.5 font-sans text-xs font-semibold text-muted-foreground"
                           >
-                            <span className="relative flex size-1.5" aria-hidden="true">
-                              <span className="absolute inline-flex h-full w-full rounded-full bg-primary opacity-75 motion-safe:animate-ping" />
-                              <span className="relative inline-flex size-1.5 rounded-full bg-primary" />
-                            </span>
-                            91
-                          </Badge>
-                        ) : (
-                          ep.featureReportByteLength
-                        )}
-                      </TableCell>
-                      <TableCell className="px-3 py-2.5">{ep.inputReportByteLength}</TableCell>
-                      <TableCell className="px-3 py-2.5">{ep.outputReportByteLength}</TableCell>
-                      <TableCell className="px-3 py-2.5 font-sans">
-                        {ep.featureReportByteLength === 91
-                          ? 'Razer Protocol Feature Report Channel (Active)'
-                          : ep.usagePage === 0x000c
-                            ? 'Consumer Media Input'
-                            : ep.usage === 6
-                              ? 'Keyboard Macro Endpoint'
-                              : 'Standard HID Input'}
-                      </TableCell>
+                            {col}
+                          </TableHead>
+                        ),
+                      )}
                     </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card className="min-w-0 border-border bg-card py-5 shadow-[0_1px_2px_0_rgba(0,0,0,0.35),0_18px_36px_-24px_rgba(0,0,0,0.6)]">
-        <CardHeader className="px-6">
-          <CardTitle className="font-display text-base font-semibold text-foreground">
-            Live 90-Byte Razer HID Packet Inspector
-          </CardTitle>
-          <CardDescription>
-            Real-time 90-byte feature report TX/RX stream ({traces.length} of 120 buffered).
-          </CardDescription>
-          <CardAction>
-            <Button type="button" size="sm" variant="outline" onClick={onClearTraces}>
-              <Trash2 className="size-3.5" /> Clear Log
-            </Button>
-          </CardAction>
-        </CardHeader>
-
-        <CardContent className="px-6">
-          <ScrollArea className="h-[340px] rounded-lg border border-border/80 bg-background/50">
-            <Table className="font-mono text-xs tabular-nums">
-              <TableHeader>
-                <TableRow className="border-border hover:bg-transparent">
-                  {['#', 'Time', 'Command', 'Cls / Cmd', 'Status', 'ms', 'TX Head', 'RX Args'].map(
-                    (col) => (
-                      <TableHead
-                        key={col}
-                        className="px-3 py-2.5 font-sans text-xs font-semibold text-muted-foreground"
-                      >
-                        {col}
-                      </TableHead>
-                    ),
-                  )}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {traces.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={8} className="px-3 py-3 text-muted-foreground">
-                      No HID packets captured yet.
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  traces.map((t) => (
-                    <TableRow key={t.id} className="border-border/60">
-                      <TableCell className="px-3 py-2.5">{t.id}</TableCell>
-                      <TableCell className="px-3 py-2.5">{t.timestamp}</TableCell>
-                      <TableCell className="px-3 py-2.5 font-sans">{t.label}</TableCell>
-                      <TableCell className="px-3 py-2.5">
-                        0x{t.commandClass.toString(16).padStart(2, '0')} / 0x
-                        {t.commandId.toString(16).padStart(2, '0')}
-                      </TableCell>
-                      <TableCell className="px-3 py-2.5">
-                        <Badge
-                          variant="outline"
-                          className={
-                            t.status === 2
-                              ? 'border-primary/45 bg-primary/12 text-[#dffbd9]'
-                              : 'border-destructive/50 bg-destructive/15 text-red-300'
+                  </TableHeader>
+                  <TableBody>
+                    {endpoints.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={6} className="px-3 py-3 text-muted-foreground">
+                          No live endpoint enumeration available in current transport mode.
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      endpoints.map((ep) => (
+                        <TableRow
+                          key={
+                            ep.path ||
+                            `${ep.vendorId}-${ep.productId}-${ep.usagePage}-${ep.usage}-${ep.featureReportByteLength}-${ep.inputReportByteLength}-${ep.outputReportByteLength}-${ep.productName}`
                           }
+                          className="border-border/70"
                         >
-                          {t.statusText}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="px-3 py-2.5">{t.latencyMs}</TableCell>
-                      <TableCell className="max-w-[210px] px-3 py-2.5 break-all whitespace-normal">
-                        {t.txHex}
-                      </TableCell>
-                      <TableCell className="max-w-[240px] px-3 py-2.5 break-all whitespace-normal">
-                        {t.dataHex || '—'}
-                      </TableCell>
+                          <TableCell className="px-3 py-2.5">
+                            0x{ep.usagePage.toString(16).padStart(4, '0').toUpperCase()}
+                          </TableCell>
+                          <TableCell className="px-3 py-2.5">
+                            0x{ep.usage.toString(16).padStart(4, '0').toUpperCase()}
+                          </TableCell>
+                          <TableCell className="px-3 py-2.5">
+                            {ep.featureReportByteLength === 91 ? (
+                              <Badge
+                                variant="outline"
+                                className="gap-1.5 border-primary/50 bg-primary/12 font-mono text-xs text-[#dffbd9]"
+                              >
+                                <span className="relative flex size-1.5" aria-hidden="true">
+                                  <span className="absolute inline-flex h-full w-full rounded-full bg-primary opacity-75 motion-safe:animate-ping" />
+                                  <span className="relative inline-flex size-1.5 rounded-full bg-primary" />
+                                </span>
+                                91
+                              </Badge>
+                            ) : (
+                              ep.featureReportByteLength
+                            )}
+                          </TableCell>
+                          <TableCell className="px-3 py-2.5">{ep.inputReportByteLength}</TableCell>
+                          <TableCell className="px-3 py-2.5">{ep.outputReportByteLength}</TableCell>
+                          <TableCell className="px-3 py-2.5 font-sans">
+                            {ep.featureReportByteLength === 91
+                              ? 'Razer Protocol Feature Report Channel (Active)'
+                              : ep.usagePage === 0x000c
+                                ? 'Consumer Media Input'
+                                : ep.usage === 6
+                                  ? 'Keyboard Macro Endpoint'
+                                  : 'Standard HID Input'}
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              </div>
+            </CardContent>
+          </CollapsibleContent>
+        </Card>
+      </Collapsible>
+
+      <Collapsible open={inspectorOpen} onOpenChange={setInspectorOpen}>
+        <Card className="min-w-0 border-border bg-card py-0 shadow-[0_1px_2px_0_rgba(0,0,0,0.35),0_18px_36px_-24px_rgba(0,0,0,0.6)]">
+          <CollapsibleTrigger asChild>
+            <button
+              type="button"
+              className="flex w-full items-center justify-between gap-3 rounded-xl px-6 py-4 text-left transition-colors hover:bg-white/[0.03] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+                <span className="font-display text-base font-semibold text-foreground">
+                  Live 90-Byte Razer HID Packet Inspector
+                </span>
+                <Badge
+                  variant="outline"
+                  className="border-border/80 bg-background/70 font-mono text-xs text-muted-foreground tabular-nums"
+                >
+                  {traces.length} / 120
+                </Badge>
+              </div>
+              <ChevronDown
+                className={`size-4 shrink-0 text-muted-foreground transition-transform duration-200 ${
+                  inspectorOpen ? 'rotate-180' : ''
+                }`}
+                aria-hidden="true"
+              />
+            </button>
+          </CollapsibleTrigger>
+
+          <CollapsibleContent className="border-t border-border/70 py-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 px-6">
+              <p className="text-sm text-muted-foreground">
+                Real-time 90-byte feature report TX/RX stream ({traces.length} of 120 buffered).
+              </p>
+              <Button type="button" size="sm" variant="outline" onClick={onClearTraces}>
+                <Trash2 className="size-3.5" /> Clear Log
+              </Button>
+            </div>
+
+            <CardContent className="px-6">
+              <ScrollArea className="h-[340px] rounded-lg border border-border/80 bg-background/50">
+                <Table className="font-mono text-xs tabular-nums">
+                  <TableHeader>
+                    <TableRow className="border-border hover:bg-transparent">
+                      {[
+                        '#',
+                        'Time',
+                        'Command',
+                        'Cls / Cmd',
+                        'Status',
+                        'ms',
+                        'TX Head',
+                        'RX Args',
+                      ].map((col) => (
+                        <TableHead
+                          key={col}
+                          className="px-3 py-2.5 font-sans text-xs font-semibold text-muted-foreground"
+                        >
+                          {col}
+                        </TableHead>
+                      ))}
                     </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </ScrollArea>
-        </CardContent>
-      </Card>
+                  </TableHeader>
+                  <TableBody>
+                    {traces.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={8} className="px-3 py-3 text-muted-foreground">
+                          No HID packets captured yet.
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      traces.map((t) => (
+                        <TableRow key={t.id} className="border-border/60">
+                          <TableCell className="px-3 py-2.5">{t.id}</TableCell>
+                          <TableCell className="px-3 py-2.5">{t.timestamp}</TableCell>
+                          <TableCell className="px-3 py-2.5 font-sans">{t.label}</TableCell>
+                          <TableCell className="px-3 py-2.5">
+                            0x{t.commandClass.toString(16).padStart(2, '0')} / 0x
+                            {t.commandId.toString(16).padStart(2, '0')}
+                          </TableCell>
+                          <TableCell className="px-3 py-2.5">
+                            <Badge
+                              variant="outline"
+                              className={
+                                t.status === 2
+                                  ? 'border-primary/45 bg-primary/12 text-[#dffbd9]'
+                                  : 'border-destructive/50 bg-destructive/15 text-red-300'
+                              }
+                            >
+                              {t.statusText}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="px-3 py-2.5">{t.latencyMs}</TableCell>
+                          <TableCell className="max-w-[210px] px-3 py-2.5 break-all whitespace-normal">
+                            {t.txHex}
+                          </TableCell>
+                          <TableCell className="max-w-[240px] px-3 py-2.5 break-all whitespace-normal">
+                            {t.dataHex || '—'}
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              </ScrollArea>
+            </CardContent>
+          </CollapsibleContent>
+        </Card>
+      </Collapsible>
     </div>
   );
 };

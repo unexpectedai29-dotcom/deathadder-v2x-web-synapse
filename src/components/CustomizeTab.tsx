@@ -1,4 +1,4 @@
-import { AlertTriangle, Keyboard, RotateCcw } from 'lucide-react';
+import { AlertTriangle, ChevronDown, Keyboard, RotateCcw } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useState } from 'react';
 import { ClickSpark, SpotlightCard } from '@/components/react-bits';
@@ -91,6 +91,11 @@ export const CustomizeTab: React.FC<CustomizeTabProps> = ({
 
   const [editorTab, setEditorTab] = useState<EditorTab>(() => tabFromBinding(currentBinding));
   const [listeningKey, setListeningKey] = useState(false);
+  const [advancedKeyOpen, setAdvancedKeyOpen] = useState<boolean>(() => {
+    if (currentBinding.kind !== 'keyboard') return false;
+    const { ctrl, shift, alt, win } = currentBinding.modifiers;
+    return ctrl || shift || alt || win;
+  });
 
   const [mouseChoice, setMouseChoice] = useState<string>(String(RazerButtonId.LeftClick));
   const [keyId, setKeyId] = useState<number>(RAZER_KEY_CATALOG[28].razerKeyId);
@@ -111,16 +116,24 @@ export const CustomizeTab: React.FC<CustomizeTabProps> = ({
     setEditorTab(tabFromBinding(nextBinding));
     if (nextBinding.kind === 'double_click') {
       setMouseChoice('DOUBLE_CLICK');
+      setAdvancedKeyOpen(false);
     } else if (nextBinding.kind === 'mouse') {
       setMouseChoice(String(nextBinding.mouseButtonId));
+      setAdvancedKeyOpen(false);
     } else if (nextBinding.kind === 'keyboard') {
       setKeyId(nextBinding.razerKeyId);
       setMods(nextBinding.modifiers);
+      const { ctrl, shift, alt, win } = nextBinding.modifiers;
+      setAdvancedKeyOpen(ctrl || shift || alt || win);
     } else if (nextBinding.kind === 'dpi') {
       setDpiAction(nextBinding.action);
       if (nextBinding.clutchX) setClutchDpi(nextBinding.clutchX);
+      setAdvancedKeyOpen(false);
     } else if (nextBinding.kind === 'media') {
       setMediaChoice(nextBinding.media);
+      setAdvancedKeyOpen(false);
+    } else {
+      setAdvancedKeyOpen(false);
     }
   }, [bindings, layer, selectedId]);
 
@@ -309,7 +322,7 @@ export const CustomizeTab: React.FC<CustomizeTabProps> = ({
           </CardDescription>
         </CardHeader>
 
-        <CardContent className="flex flex-col gap-5 px-6">
+        <CardContent className="flex flex-col gap-4 px-6">
           {isLockedPrimaryLeftClick && (
             <Alert className="border-primary/35 bg-primary/10 py-2.5 text-foreground">
               <AlertTriangle className="size-4 text-primary" />
@@ -413,39 +426,13 @@ export const CustomizeTab: React.FC<CustomizeTabProps> = ({
           )}
 
           {editorTab === 'keyboard' && (
-            <div className="flex flex-col gap-4">
-              <div className="flex flex-col gap-2">
-                <Label className="text-xs font-medium text-muted-foreground">
-                  Capture Keypress
-                </Label>
-                <Button
-                  type="button"
-                  variant="outline"
-                  aria-pressed={listeningKey}
-                  className={
-                    listeningKey
-                      ? isHypershift
-                        ? 'h-auto w-full border-2 border-amber-500 bg-amber-500/15 py-2.5 text-amber-200 hover:bg-amber-500/20 dark:border-amber-500 dark:bg-amber-500/15 dark:hover:bg-amber-500/20'
-                        : 'h-auto w-full border-2 border-primary bg-primary/15 py-2.5 text-[#dffbd9] hover:bg-primary/20 dark:border-primary dark:bg-primary/15 dark:hover:bg-primary/20'
-                      : 'h-auto w-full border-dashed border-input/85 bg-background py-2.5 text-foreground hover:bg-accent/70 dark:border-input/85 dark:bg-background dark:hover:bg-accent/70'
-                  }
-                  onClick={() => setListeningKey((v) => !v)}
-                >
-                  <Keyboard className="size-4 shrink-0" />
-                  <span className="truncate text-xs font-medium">
-                    {listeningKey
-                      ? 'Press any keyboard key now...'
-                      : `Selected: ${RAZER_KEY_CATALOG.find((k) => k.razerKeyId === keyId)?.label ?? keyId} (click to capture)`}
-                  </span>
-                </Button>
-              </div>
-
+            <div className="flex flex-col gap-3">
               <div className="flex flex-col gap-2">
                 <Label
                   htmlFor="key-catalog-select"
                   className="text-xs font-medium text-muted-foreground"
                 >
-                  Or Pick Key Manually
+                  Keyboard Key
                 </Label>
                 <Select value={String(keyId)} onValueChange={(val) => setKeyId(Number(val))}>
                   <SelectTrigger id="key-catalog-select" className="h-9 w-full bg-background">
@@ -461,33 +448,91 @@ export const CustomizeTab: React.FC<CustomizeTabProps> = ({
                 </Select>
               </div>
 
-              <div className="flex flex-col gap-2">
-                <Label className="text-xs font-medium text-muted-foreground">Modifiers</Label>
-                <div className="grid grid-cols-4 gap-2">
-                  {(
-                    [
-                      ['ctrl', 'Ctrl'],
-                      ['shift', 'Shift'],
-                      ['alt', 'Alt'],
-                      ['win', 'Win'],
-                    ] as const
-                  ).map(([prop, title]) => (
-                    <Toggle
-                      key={prop}
-                      size="sm"
-                      variant="outline"
-                      pressed={mods[prop]}
-                      onPressedChange={(next) => setMods((prev) => ({ ...prev, [prop]: next }))}
-                      className={
-                        isHypershift
-                          ? 'text-xs font-medium data-[state=on]:border-amber-500 data-[state=on]:bg-amber-500/15 data-[state=on]:text-amber-200'
-                          : 'text-xs font-medium data-[state=on]:border-primary data-[state=on]:bg-primary/15 data-[state=on]:text-[#dffbd9]'
-                      }
-                    >
-                      {title}
-                    </Toggle>
-                  ))}
-                </div>
+              <div className="flex flex-col gap-2.5">
+                <button
+                  type="button"
+                  aria-expanded={advancedKeyOpen}
+                  aria-controls="advanced-key-capture-panel"
+                  onClick={() => {
+                    setAdvancedKeyOpen((prev) => {
+                      if (prev) setListeningKey(false);
+                      return !prev;
+                    });
+                  }}
+                  className="flex w-full cursor-pointer items-center justify-between rounded-lg border border-[#343434] bg-[#141414] px-3 py-2 text-left text-xs font-medium text-muted-foreground transition-colors outline-none hover:border-[#62666e] hover:bg-[#1a1a1a] hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                >
+                  <span>Advanced Key Capture</span>
+                  <ChevronDown
+                    aria-hidden="true"
+                    className={`size-4 shrink-0 transition-transform duration-200 ${
+                      advancedKeyOpen ? 'rotate-180 text-foreground' : ''
+                    }`}
+                  />
+                </button>
+
+                {advancedKeyOpen && (
+                  <div
+                    id="advanced-key-capture-panel"
+                    className="flex flex-col gap-3 rounded-lg border border-[#2e2e2e] bg-[#141414] p-3"
+                  >
+                    <div className="flex flex-col gap-1.5">
+                      <Label className="text-xs font-medium text-muted-foreground">
+                        Capture Keypress
+                      </Label>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        aria-pressed={listeningKey}
+                        className={
+                          listeningKey
+                            ? isHypershift
+                              ? 'h-auto w-full border-2 border-amber-500 bg-amber-500/15 py-2 text-amber-200 hover:bg-amber-500/20 dark:border-amber-500 dark:bg-amber-500/15 dark:hover:bg-amber-500/20'
+                              : 'h-auto w-full border-2 border-primary bg-primary/15 py-2 text-[#dffbd9] hover:bg-primary/20 dark:border-primary dark:bg-primary/15 dark:hover:bg-primary/20'
+                            : 'h-auto w-full border-dashed border-input/85 bg-background py-2 text-foreground hover:bg-accent/70 dark:border-input/85 dark:bg-background dark:hover:bg-accent/70'
+                        }
+                        onClick={() => setListeningKey((v) => !v)}
+                      >
+                        <Keyboard className="size-4 shrink-0" />
+                        <span className="truncate text-xs font-medium">
+                          {listeningKey
+                            ? 'Press any keyboard key now...'
+                            : `Selected: ${RAZER_KEY_CATALOG.find((k) => k.razerKeyId === keyId)?.label ?? keyId} (click to capture)`}
+                        </span>
+                      </Button>
+                    </div>
+
+                    <div className="flex flex-col gap-1.5">
+                      <Label className="text-xs font-medium text-muted-foreground">Modifiers</Label>
+                      <div className="grid grid-cols-4 gap-2">
+                        {(
+                          [
+                            ['ctrl', 'Ctrl'],
+                            ['shift', 'Shift'],
+                            ['alt', 'Alt'],
+                            ['win', 'Win'],
+                          ] as const
+                        ).map(([prop, title]) => (
+                          <Toggle
+                            key={prop}
+                            size="sm"
+                            variant="outline"
+                            pressed={mods[prop]}
+                            onPressedChange={(next) =>
+                              setMods((prev) => ({ ...prev, [prop]: next }))
+                            }
+                            className={
+                              isHypershift
+                                ? 'text-xs font-medium data-[state=on]:border-amber-500 data-[state=on]:bg-amber-500/15 data-[state=on]:text-amber-200'
+                                : 'text-xs font-medium data-[state=on]:border-primary data-[state=on]:bg-primary/15 data-[state=on]:text-[#dffbd9]'
+                            }
+                          >
+                            {title}
+                          </Toggle>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}

@@ -83,6 +83,24 @@ export interface DeviceSnapshot {
   buttons: ButtonLayerMap;
 }
 
+export interface LiveTelemetrySnapshot {
+  activeDpi: { x: number; y: number };
+  activeStageIndex: number | null; // 1-based match against known stages, or null if unmatched
+  batteryPercent: number;
+  batteryRaw: number;
+  rttMs: number;
+  sampledAt: number;
+}
+
+export function matchDpiStageIndex(
+  activeDpi: { x: number; y: number },
+  stages?: readonly DpiStage[],
+): number | null {
+  if (!stages || stages.length === 0) return null;
+  const idx = stages.findIndex((stage) => stage.x === activeDpi.x && stage.y === activeDpi.y);
+  return idx >= 0 ? idx + 1 : null;
+}
+
 export const V2X_MAX_DPI = 14000;
 export const V2X_MIN_DPI = 100;
 export const V2X_DPI_STEP = 50;
@@ -119,6 +137,8 @@ export function rawToLowBatteryPercent(raw: number): number {
 export class V2XDeviceClient {
   private readonly transport: HidTransport;
   private queue: Promise<void> = Promise.resolve();
+  private pendingOperations = 0;
+  private pollingInFlight = false;
   private traceSeq = 1;
   private traceListeners = new Set<(entry: PacketTraceEntry) => void>();
 
@@ -128,6 +148,10 @@ export class V2XDeviceClient {
 
   getTransport(): HidTransport {
     return this.transport;
+  }
+
+  isBusy(): boolean {
+    return this.pendingOperations > 0 || this.pollingInFlight;
   }
 
   onTrace(listener: (entry: PacketTraceEntry) => void): () => void {
@@ -144,12 +168,15 @@ export class V2XDeviceClient {
   }
 
   private serialize<T>(work: () => Promise<T>): Promise<T> {
+    this.pendingOperations++;
     const run = this.queue.then(work, work);
     this.queue = run.then(
       () => undefined,
       () => undefined,
     );
-    return run;
+    return run.finally(() => {
+      this.pendingOperations = Math.max(0, this.pendingOperations - 1);
+    });
   }
 
   async sendCommand(
@@ -429,6 +456,38 @@ export class V2XDeviceClient {
     await this.sendCommand(V2X_COMMANDS.setButtonAssignment, args, {
       overrideDataSize: 10,
     });
+  }
+
+  /**
+   * Lightweight live telemetry poll: queries only active DPI (0x04/0x85) and
+   * battery level (0x07/0x80), skipping if any command or poll is already in flight
+   * or if the caller reports `busy: true`.
+   */
+  async pollTelemetry(
+    knownStages?: readonly DpiStage[],
+    options?: { busy?: boolean },
+  ): Promise<LiveTelemetrySnapshot | null> {
+    if (options?.busy || this.pendingOperations > 0 || this.pollingInFlight) {
+      return null;
+    }
+
+    this.pollingInFlight = true;
+    const startedAt = performance.now();
+    try {
+      const activeDpi = await this.getDpiXY();
+      const battery = await this.getBatteryPercent();
+      const rttMs = Math.max(0, Math.round(performance.now() - startedAt));
+      return {
+        activeDpi,
+        activeStageIndex: matchDpiStageIndex(activeDpi, knownStages),
+        batteryPercent: battery.percent,
+        batteryRaw: battery.raw,
+        rttMs,
+        sampledAt: Date.now(),
+      };
+    } finally {
+      this.pollingInFlight = false;
+    }
   }
 
   async readFullSnapshot(): Promise<DeviceSnapshot> {

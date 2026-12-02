@@ -2,6 +2,8 @@ import {
   Activity,
   Battery,
   MousePointerClick,
+  Pause,
+  Play,
   RefreshCw,
   Sliders,
   Terminal,
@@ -46,12 +48,13 @@ import {
 } from './protocol/v2xDeviceClient';
 import {
   createBridgeTransport,
+  getPlatformCapabilities,
   probeBridgeStatus,
   resolveBridgeBaseUrl,
   shouldAutoProbeBridge,
 } from './transport/bridgeTransport';
 import { createDemoTransport } from './transport/demoTransport';
-import { connectViaWebHid, isWebHidSupported } from './transport/webhidTransport';
+import { connectViaWebHid } from './transport/webhidTransport';
 
 type NavSection = 'customize' | 'performance' | 'power' | 'diagnostics';
 
@@ -64,8 +67,18 @@ export const App: React.FC = () => {
   const [busy, setBusy] = useState<boolean>(false);
   const [banner, setBanner] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
   const [bridgeAvailable, setBridgeAvailable] = useState<boolean>(false);
+  const [livePaused, setLivePaused] = useState<boolean>(false);
+  const [liveRttMs, setLiveRttMs] = useState<number | null>(null);
+  const [docHidden, setDocHidden] = useState<boolean>(() =>
+    typeof document !== 'undefined' ? document.hidden : false,
+  );
 
   const clientRef = useRef<V2XDeviceClient | null>(null);
+  const busyRef = useRef<boolean>(false);
+  const stagesRef = useRef<DpiStage[] | undefined>(undefined);
+
+  busyRef.current = busy;
+  stagesRef.current = snapshot?.stages;
 
   const attachClient = useCallback(
     async (
@@ -89,6 +102,8 @@ export const App: React.FC = () => {
       };
 
       bindClient(nextClient);
+      setLiveRttMs(null);
+      setLivePaused(false);
       setBusy(true);
       try {
         const eps = (await nextClient.getTransport().getEndpoints?.()) ?? [];
@@ -157,6 +172,60 @@ export const App: React.FC = () => {
       void clientRef.current?.getTransport().close?.();
     };
   }, [connectAuto]);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      setDocHidden(document.hidden);
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
+  const transportId = client?.getTransport().id ?? 'demo';
+  const isLiveHardware = transportId === 'bridge' || transportId === 'webhid';
+  const platformCaps = getPlatformCapabilities();
+
+  useEffect(() => {
+    if (!client || !isLiveHardware || livePaused || docHidden) {
+      return;
+    }
+
+    let cancelled = false;
+    const poll = async () => {
+      if (cancelled || busyRef.current) return;
+      try {
+        const telemetry = await client.pollTelemetry(stagesRef.current, {
+          busy: busyRef.current,
+        });
+        if (cancelled || !telemetry) return;
+        setLiveRttMs(telemetry.rttMs);
+        setSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                batteryPercent: telemetry.batteryPercent,
+                batteryRaw: telemetry.batteryRaw,
+                activeDpi: telemetry.activeDpi,
+                activeStageIndex: telemetry.activeStageIndex ?? prev.activeStageIndex,
+              }
+            : prev,
+        );
+      } catch {
+        // Ignore transient live telemetry read errors so polling does not disrupt UI.
+      }
+    };
+
+    const timerId = window.setInterval(() => {
+      void poll();
+    }, 2000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timerId);
+    };
+  }, [client, isLiveHardware, livePaused, docHidden]);
 
   async function handleConnectBridge() {
     setBusy(true);
@@ -381,9 +450,6 @@ export const App: React.FC = () => {
     }
   }
 
-  const transportId = client?.getTransport().id ?? 'demo';
-  const isLiveHardware = transportId === 'bridge' || transportId === 'webhid';
-
   return (
     <MotionConfig reducedMotion="user">
       <TooltipProvider>
@@ -444,6 +510,37 @@ export const App: React.FC = () => {
                 </span>
                 <span>{client?.getTransport().displayName ?? 'Connecting...'}</span>
               </Badge>
+
+              {isLiveHardware && (
+                <div className="flex items-center gap-1 rounded-full border border-border/80 bg-card/80 px-2.5 py-0.5 text-xs tabular-nums">
+                  <span
+                    className={
+                      livePaused || docHidden
+                        ? 'text-muted-foreground'
+                        : 'font-medium text-[#dffbd9]'
+                    }
+                  >
+                    {livePaused || docHidden
+                      ? 'Paused'
+                      : liveRttMs !== null
+                        ? `Live · ${liveRttMs} ms`
+                        : 'Live · -- ms'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setLivePaused((prev) => !prev)}
+                    aria-label={livePaused ? 'Resume live telemetry' : 'Pause live telemetry'}
+                    aria-pressed={livePaused}
+                    className="ml-1 inline-flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-white/10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  >
+                    {livePaused ? (
+                      <Play className="size-3" aria-hidden="true" />
+                    ) : (
+                      <Pause className="size-3" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+              )}
 
               {snapshot && (
                 <>
@@ -571,6 +668,15 @@ export const App: React.FC = () => {
                 <div className="px-0.5 text-xs font-semibold text-muted-foreground">
                   Hardware Transport
                 </div>
+                <p className="px-0.5 text-xs leading-snug text-muted-foreground">
+                  {platformCaps.isAndroid
+                    ? 'Android Chrome has no WebHID — Demo mode active.'
+                    : platformCaps.isWindows
+                      ? 'Windows: use Connect Bridge (WebHID blocks mice).'
+                      : platformCaps.hasWebHid
+                        ? 'Direct WebHID available on this browser.'
+                        : 'WebHID unavailable here — Demo mode active.'}
+                </p>
                 {(
                   [
                     {
@@ -579,16 +685,17 @@ export const App: React.FC = () => {
                       disabled: busy,
                       onClick: handleConnectBridge,
                       icon: Usb,
-                      title: undefined,
+                      title: 'Connect via local Windows HID Bridge (node server/bridge.mjs)',
                     },
                     {
                       id: 'webhid',
-                      label: 'Browser WebHID',
-                      disabled: busy || !isWebHidSupported(),
+                      label: 'WebHID Direct',
+                      disabled: busy || !platformCaps.hasWebHid,
                       onClick: handleConnectWebHid,
                       icon: undefined,
-                      title:
-                        'Direct browser WebHID picker (works on unlocked HID collections / Linux)',
+                      title: platformCaps.hasWebHid
+                        ? 'Direct browser WebHID picker (macOS / Linux)'
+                        : 'WebHID is not supported in this browser',
                     },
                     {
                       id: 'demo',

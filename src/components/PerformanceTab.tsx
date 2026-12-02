@@ -1,16 +1,10 @@
-import { Plus, Trash2 } from 'lucide-react';
+import { ChevronDown, Plus, Trash2 } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useRef, useState } from 'react';
 import { ClickSpark, CountUp, GlareHover, SpotlightCard } from '@/components/react-bits';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card';
+import { CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
@@ -48,6 +42,9 @@ export const PerformanceTab: React.FC<PerformanceTabProps> = ({
   const [draftStages, setDraftStages] = useState<DpiStage[]>(stages);
   const [draftActive, setDraftActive] = useState<number>(activeStageIndex);
   const [splitXY, setSplitXY] = useState<boolean>(() => stages.some((st) => st.x !== st.y));
+  const [advancedOpen, setAdvancedOpen] = useState<boolean>(() =>
+    stages.some((st) => st.x !== st.y),
+  );
   const [isSliderDragging, setIsSliderDragging] = useState<boolean>(false);
   const sliderPointerDownRef = useRef<boolean>(false);
 
@@ -56,6 +53,7 @@ export const PerformanceTab: React.FC<PerformanceTabProps> = ({
     setDraftActive(activeStageIndex);
     if (stages.some((st) => st.x !== st.y)) {
       setSplitXY(true);
+      setAdvancedOpen(true);
     }
   }, [stages, activeStageIndex]);
 
@@ -130,33 +128,12 @@ export const PerformanceTab: React.FC<PerformanceTabProps> = ({
               DPI
             </Badge>
           </div>
-          <CardDescription>
-            Configure up to 5 onboard DPI stages on your DeathAdder V2 X HyperSpeed (5G optical
-            sensor: 100 – 14,000 DPI).
+          <CardDescription className="text-xs text-muted-foreground">
+            Configure up to 5 onboard DPI stages (5G optical sensor: 100 – 14,000 DPI).
           </CardDescription>
-          <CardAction className="flex flex-wrap justify-end gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={busy || draftStages.length >= V2X_MAX_STAGES}
-              onClick={addStage}
-            >
-              <Plus className="size-3.5" /> Add Stage
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={busy || draftStages.length <= 1}
-              onClick={removeCurrentStage}
-            >
-              <Trash2 className="size-3.5" /> Remove
-            </Button>
-          </CardAction>
         </CardHeader>
 
-        <CardContent className="flex flex-col gap-5 px-6">
+        <CardContent className="flex flex-col gap-4 px-6">
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-5 sm:gap-1.5 xl:gap-2">
             {draftStages.map((st, idx) => {
               const stageNum = idx + 1;
@@ -202,25 +179,7 @@ export const PerformanceTab: React.FC<PerformanceTabProps> = ({
             })}
           </div>
 
-          <Separator />
-
-          <div className="flex items-center justify-between gap-3">
-            <Label htmlFor="xy-split-switch" className="text-sm font-medium text-foreground">
-              Enable Independent X-Y Sensitivity
-            </Label>
-            <Switch
-              id="xy-split-switch"
-              checked={splitXY}
-              onCheckedChange={(nextSplit) => {
-                setSplitXY(nextSplit);
-                if (!nextSplit) {
-                  setDraftStages((prev) =>
-                    prev.map((st, idx) => (idx === safeIndex ? { x: st.x, y: st.x } : st)),
-                  );
-                }
-              }}
-            />
-          </div>
+          <Separator className="bg-border/70" />
 
           <div className="flex flex-col gap-3">
             <div className="flex items-center justify-between gap-3">
@@ -309,26 +268,106 @@ export const PerformanceTab: React.FC<PerformanceTabProps> = ({
             </div>
           )}
 
-          <div className="flex flex-wrap gap-1.5">
-            {DPI_PRESETS.map((val) => {
-              const matched = currentStage.x === val && currentStage.y === val;
-              return (
-                <Button
-                  key={val}
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  className={
-                    matched
-                      ? 'h-7 border-primary/70 bg-primary/12 px-2.5 font-mono text-xs text-primary hover:bg-primary/18 dark:border-primary/70 dark:bg-primary/12 dark:hover:bg-primary/18'
-                      : 'h-7 border-[#62666e] bg-[#121212] px-2.5 font-mono text-xs text-muted-foreground hover:border-[#8a9099] hover:bg-[#1c1c1c] hover:text-foreground dark:border-[#62666e] dark:bg-[#121212] dark:hover:border-[#8a9099] dark:hover:bg-[#1c1c1c]'
-                  }
-                  onClick={() => updateStageValue('both', val)}
-                >
-                  {val}
-                </Button>
-              );
-            })}
+          <div className="flex flex-col gap-3">
+            <button
+              type="button"
+              aria-expanded={advancedOpen}
+              aria-controls="advanced-sensitivity-panel"
+              onClick={() => setAdvancedOpen((prev) => !prev)}
+              className="flex w-full cursor-pointer items-center justify-between rounded-lg border border-[#343434] bg-[#141414] px-3.5 py-2.5 text-left text-xs font-medium text-muted-foreground transition-colors outline-none hover:border-[#62666e] hover:bg-[#1a1a1a] hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            >
+              <span>Advanced Sensitivity &amp; Stages</span>
+              <ChevronDown
+                aria-hidden="true"
+                className={`size-4 shrink-0 transition-transform duration-200 ${
+                  advancedOpen ? 'rotate-180 text-foreground' : ''
+                }`}
+              />
+            </button>
+
+            {advancedOpen && (
+              <div
+                id="advanced-sensitivity-panel"
+                className="flex flex-col gap-4 rounded-lg border border-[#2e2e2e] bg-[#141414] p-3.5"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <Label htmlFor="xy-split-switch" className="text-xs font-medium text-foreground">
+                    Enable Independent X-Y Sensitivity
+                  </Label>
+                  <Switch
+                    id="xy-split-switch"
+                    checked={splitXY}
+                    onCheckedChange={(nextSplit) => {
+                      setSplitXY(nextSplit);
+                      if (!nextSplit) {
+                        setDraftStages((prev) =>
+                          prev.map((st, idx) => (idx === safeIndex ? { x: st.x, y: st.x } : st)),
+                        );
+                      }
+                    }}
+                  />
+                </div>
+
+                <Separator className="bg-border/60" />
+
+                <div className="flex flex-col gap-2">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    Quick DPI Presets
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {DPI_PRESETS.map((val) => {
+                      const matched = currentStage.x === val && currentStage.y === val;
+                      return (
+                        <Button
+                          key={val}
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          className={
+                            matched
+                              ? 'h-7 border-primary/70 bg-primary/12 px-2.5 font-mono text-xs text-primary hover:bg-primary/18 dark:border-primary/70 dark:bg-primary/12 dark:hover:bg-primary/18'
+                              : 'h-7 border-[#62666e] bg-[#121212] px-2.5 font-mono text-xs text-muted-foreground hover:border-[#8a9099] hover:bg-[#1c1c1c] hover:text-foreground dark:border-[#62666e] dark:bg-[#121212] dark:hover:border-[#8a9099] dark:hover:bg-[#1c1c1c]'
+                          }
+                          onClick={() => updateStageValue('both', val)}
+                        >
+                          {val}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <Separator className="bg-border/60" />
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    Stage Management ({draftStages.length} / {V2X_MAX_STAGES})
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy || draftStages.length >= V2X_MAX_STAGES}
+                      onClick={addStage}
+                      className="text-xs font-medium"
+                    >
+                      <Plus className="size-3.5" /> Add Stage
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy || draftStages.length <= 1}
+                      onClick={removeCurrentStage}
+                      className="text-xs font-medium"
+                    >
+                      <Trash2 className="size-3.5" /> Remove
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           <ClickSpark
@@ -364,14 +403,14 @@ export const PerformanceTab: React.FC<PerformanceTabProps> = ({
               {pollingRate} Hz · {(1000 / pollingRate).toFixed(1)} ms
             </Badge>
           </div>
-          <CardDescription>
-            Select how frequently the HyperSpeed 2.4 GHz wireless dongle reports mouse movement to
-            Windows. Higher rates reduce input latency; lower rates extend AA/AAA battery life.
+          <CardDescription className="text-xs text-muted-foreground">
+            HyperSpeed 2.4 GHz wireless dongle report frequency. Higher rates reduce latency; lower
+            rates extend battery life.
           </CardDescription>
         </CardHeader>
 
         <CardContent className="px-6">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             {(
               [
                 { hz: 125 as PollingRateHz, ms: '8.0 ms (Battery)' },
@@ -396,8 +435,8 @@ export const PerformanceTab: React.FC<PerformanceTabProps> = ({
                     onClick={() => onChangePollingRate(opt.hz)}
                     className={
                       active
-                        ? 'h-auto w-full flex-col items-start gap-2 whitespace-normal rounded-lg border-primary/85 bg-primary/14 px-3.5 py-3.5 text-left text-foreground hover:bg-primary/18 dark:border-primary/85 dark:bg-primary/14 dark:hover:bg-primary/18 focus-visible:ring-inset'
-                        : 'h-auto w-full flex-col items-start gap-2 whitespace-normal rounded-lg border-[#62666e] bg-[#121212] px-3.5 py-3.5 text-left text-muted-foreground hover:border-[#8a9099] hover:bg-[#1c1c1c] hover:text-foreground dark:border-[#62666e] dark:bg-[#121212] dark:hover:border-[#8a9099] dark:hover:bg-[#1c1c1c] focus-visible:ring-inset'
+                        ? 'h-auto w-full flex-col items-start gap-1.5 whitespace-normal rounded-lg border-primary/85 bg-primary/14 px-3.5 py-3 text-left text-foreground hover:bg-primary/18 dark:border-primary/85 dark:bg-primary/14 dark:hover:bg-primary/18 focus-visible:ring-inset'
+                        : 'h-auto w-full flex-col items-start gap-1.5 whitespace-normal rounded-lg border-[#62666e] bg-[#121212] px-3.5 py-3 text-left text-muted-foreground hover:border-[#8a9099] hover:bg-[#1c1c1c] hover:text-foreground dark:border-[#62666e] dark:bg-[#121212] dark:hover:border-[#8a9099] dark:hover:bg-[#1c1c1c] focus-visible:ring-inset'
                     }
                   >
                     <div className="flex w-full items-center justify-between gap-2">

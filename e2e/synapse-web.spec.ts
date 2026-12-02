@@ -226,6 +226,11 @@ test.describe('DeathAdder V2 X Synapse Web E2E', () => {
     await expect(page.getByText('Sensitivity Stages')).toBeVisible();
     await expect(page.getByText('Polling Rate')).toBeVisible();
 
+    const advancedBtn = page.getByRole('button', { name: /Advanced Sensitivity & Stages/i });
+    await expect(advancedBtn).toHaveAttribute('aria-expanded', 'false');
+    await advancedBtn.click();
+    await expect(advancedBtn).toHaveAttribute('aria-expanded', 'true');
+
     const xySwitch = page.locator('#xy-split-switch');
     await expect(xySwitch).toHaveAttribute('aria-checked', 'false');
     await expect(page.locator('#dpi-y-input')).toBeHidden();
@@ -289,6 +294,11 @@ test.describe('DeathAdder V2 X Synapse Web E2E', () => {
     await expect(page.getByText('raw 0x33 / 0xFF')).toBeVisible();
     await expect(page.getByText(/Battery is at 20%/)).toBeVisible();
 
+    const powerSavingBtn = page.getByRole('button', { name: /Power Saving & Thresholds/i });
+    await expect(powerSavingBtn).toHaveAttribute('aria-expanded', 'false');
+    await powerSavingBtn.click();
+    await expect(powerSavingBtn).toHaveAttribute('aria-expanded', 'true');
+
     const idleSliderThumb = page.locator('[aria-label="Idle Sleep Minutes"] [role="slider"]');
     await idleSliderThumb.focus();
     await page.keyboard.press('ArrowRight');
@@ -312,6 +322,13 @@ test.describe('DeathAdder V2 X Synapse Web E2E', () => {
     await expect(
       page.getByText('Windows HID Interface Discovery (Demo Simulator (Virtual 0x009C))'),
     ).toBeVisible();
+
+    const hidDisclosureBtn = page.getByRole('button', {
+      name: /Windows HID Interface Discovery/i,
+    });
+    await expect(hidDisclosureBtn).toHaveAttribute('aria-expanded', 'false');
+    await hidDisclosureBtn.click();
+    await expect(hidDisclosureBtn).toHaveAttribute('aria-expanded', 'true');
 
     // Verify simulated HID interface table
     const hidCard = page.locator('[data-slot="card"]', {
@@ -364,6 +381,13 @@ test.describe('DeathAdder V2 X Synapse Web E2E', () => {
     }
 
     // Verify Live 90-Byte Razer HID Packet Inspector rows
+    const inspectorDisclosureBtn = page.getByRole('button', {
+      name: /Live 90-Byte Razer HID Packet Inspector/i,
+    });
+    await expect(inspectorDisclosureBtn).toHaveAttribute('aria-expanded', 'false');
+    await inspectorDisclosureBtn.click();
+    await expect(inspectorDisclosureBtn).toHaveAttribute('aria-expanded', 'true');
+
     const traceCard = page.locator('[data-slot="card"]', {
       hasText: 'Live 90-Byte Razer HID Packet Inspector',
     });

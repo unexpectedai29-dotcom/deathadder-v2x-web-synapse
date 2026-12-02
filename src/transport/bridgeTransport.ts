@@ -12,6 +12,24 @@ export interface LocationLike {
   origin?: string;
 }
 
+export interface NavigatorLike {
+  userAgent?: string;
+  platform?: string;
+  userAgentData?: {
+    platform?: string;
+    mobile?: boolean;
+  };
+  hid?: unknown;
+}
+
+export interface PlatformCapabilities {
+  hasWebHid: boolean;
+  isAndroid: boolean;
+  isWindows: boolean;
+  isLoopback: boolean;
+  isSecureContext: boolean;
+}
+
 export interface BridgeStatusResponse {
   ok: boolean;
   platform: string;
@@ -43,6 +61,43 @@ export function resolveBridgeBaseUrl(
   locationLike: LocationLike | undefined = getDefaultLocation(),
 ): string {
   return isLoopbackHost(locationLike?.hostname) ? '' : DEFAULT_BRIDGE_ORIGIN;
+}
+
+function getDefaultNavigator(): NavigatorLike | undefined {
+  if (typeof navigator !== 'undefined') {
+    return navigator as NavigatorLike;
+  }
+  return undefined;
+}
+
+export function getPlatformCapabilities(
+  nav: NavigatorLike | undefined = getDefaultNavigator(),
+  loc?: LocationLike,
+): PlatformCapabilities {
+  const resolvedLoc = loc ?? getDefaultLocation();
+  const isLoopback = isLoopbackHost(resolvedLoc?.hostname);
+  const protocol = resolvedLoc?.protocol?.trim().toLowerCase();
+  const globalSecure =
+    loc === undefined &&
+    typeof globalThis !== 'undefined' &&
+    typeof (globalThis as { isSecureContext?: unknown }).isSecureContext === 'boolean'
+      ? (globalThis as { isSecureContext: boolean }).isSecureContext
+      : undefined;
+  const isSecureContext = globalSecure ?? (protocol === 'https:' || isLoopback);
+
+  const ua = nav?.userAgent ?? '';
+  const uaPlatform = nav?.userAgentData?.platform ?? nav?.platform ?? '';
+  const isAndroid = /android/i.test(ua) || /android/i.test(uaPlatform);
+  const isWindows = !isAndroid && (/windows/i.test(ua) || /^win/i.test(uaPlatform));
+  const hasWebHid = Boolean(nav?.hid);
+
+  return {
+    hasWebHid,
+    isAndroid,
+    isWindows,
+    isLoopback,
+    isSecureContext,
+  };
 }
 
 export function shouldAutoProbeBridge(

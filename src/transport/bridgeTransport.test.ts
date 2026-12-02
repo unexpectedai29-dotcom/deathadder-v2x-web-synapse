@@ -1,7 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  buildRazerReport,
+  calculateRazerCrc,
+  parseRazerReport,
+  RazerStatus,
+  V2X_COMMANDS,
+} from '../protocol/razerReport';
+import {
+  type HidTransport,
+  matchDpiStageIndex,
+  V2XDeviceClient,
+} from '../protocol/v2xDeviceClient';
+import {
   createBridgeTransport,
   DEFAULT_BRIDGE_ORIGIN,
+  getPlatformCapabilities,
   isLoopbackHost,
   probeBridgeStatus,
   resolveBridgeBaseUrl,
@@ -216,5 +229,246 @@ describe('createBridgeTransport JSON guards', () => {
     expect(bytes).toBeInstanceOf(Uint8Array);
     expect(bytes.length).toBe(90);
     expect(bytes[0]).toBe(0x02);
+  });
+});
+
+describe('getPlatformCapabilities', () => {
+  it('detects Desktop WebHID on macOS/Linux HTTPS', () => {
+    const caps = getPlatformCapabilities(
+      {
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/135.0.0.0 Safari/537.36',
+        platform: 'MacIntel',
+        hid: { requestDevice: vi.fn() },
+      },
+      new URL('https://deathadder-v2x.vercel.app/'),
+    );
+
+    expect(caps).toEqual({
+      hasWebHid: true,
+      isAndroid: false,
+      isWindows: false,
+      isLoopback: false,
+      isSecureContext: true,
+    });
+  });
+
+  it('detects Windows loopback bridge environment', () => {
+    const caps = getPlatformCapabilities(
+      {
+        userAgent:
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/135.0.0.0 Safari/537.36',
+        platform: 'Win32',
+      },
+      new URL('http://127.0.0.1:41932/'),
+    );
+
+    expect(caps).toEqual({
+      hasWebHid: false,
+      isAndroid: false,
+      isWindows: true,
+      isLoopback: true,
+      isSecureContext: true,
+    });
+  });
+
+  it('detects Android Chrome without WebHID', () => {
+    const caps = getPlatformCapabilities(
+      {
+        userAgent:
+          'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/135.0.0.0 Mobile Safari/537.36',
+        platform: 'Linux armv81',
+        userAgentData: { platform: 'Android', mobile: true },
+      },
+      new URL('https://octocat.github.io/deathadder-v2x-web-synapse/'),
+    );
+
+    expect(caps).toEqual({
+      hasWebHid: false,
+      isAndroid: true,
+      isWindows: false,
+      isLoopback: false,
+      isSecureContext: true,
+    });
+  });
+
+  it('marks non-loopback HTTP origins as insecure contexts', () => {
+    const caps = getPlatformCapabilities(
+      { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)', platform: 'Linux x86_64', hid: {} },
+      new URL('http://192.168.1.50:5173/'),
+    );
+
+    expect(caps).toEqual({
+      hasWebHid: true,
+      isAndroid: false,
+      isWindows: false,
+      isLoopback: false,
+      isSecureContext: false,
+    });
+  });
+});
+
+function createTelemetryMockTransport(options?: {
+  dpi?: { x: number; y: number };
+  batteryRaw?: number;
+  onSend?: (commandClass: number, commandId: number) => Promise<void> | void;
+}) {
+  const sentCommands: Array<{ commandClass: number; commandId: number }> = [];
+  let lastTx: Uint8Array = new Uint8Array(90);
+
+  const state = {
+    dpi: options?.dpi ?? { x: 800, y: 800 },
+    batteryRaw: options?.batteryRaw ?? 204,
+  };
+
+  const transport: HidTransport = {
+    id: 'demo',
+    displayName: 'Telemetry Mock',
+    isWirelessReceiver: false,
+    async sendFeatureReport(_reportId: number, payload90: Uint8Array): Promise<void> {
+      lastTx = payload90.slice();
+      const parsed = parseRazerReport(payload90);
+      sentCommands.push({
+        commandClass: parsed.header.commandClass,
+        commandId: parsed.header.commandId,
+      });
+      await options?.onSend?.(parsed.header.commandClass, parsed.header.commandId);
+    },
+    async receiveFeatureReport(): Promise<Uint8Array> {
+      const tx = parseRazerReport(lastTx);
+      const reply = buildRazerReport(
+        {
+          dataSize: tx.header.dataSize,
+          commandClass: tx.header.commandClass,
+          commandId: tx.header.commandId,
+          label: 'mock',
+        },
+        [],
+        { transactionId: tx.header.transactionId },
+      );
+      reply[0] = RazerStatus.Successful;
+      if (
+        tx.header.commandClass === V2X_COMMANDS.getDpiXY.commandClass &&
+        tx.header.commandId === V2X_COMMANDS.getDpiXY.commandId
+      ) {
+        reply[8] = 0x01;
+        reply[9] = (state.dpi.x >> 8) & 0xff;
+        reply[10] = state.dpi.x & 0xff;
+        reply[11] = (state.dpi.y >> 8) & 0xff;
+        reply[12] = state.dpi.y & 0xff;
+      } else if (
+        tx.header.commandClass === V2X_COMMANDS.getBatteryLevel.commandClass &&
+        tx.header.commandId === V2X_COMMANDS.getBatteryLevel.commandId
+      ) {
+        reply[8] = 0x00;
+        reply[9] = state.batteryRaw & 0xff;
+      }
+      reply[88] = calculateRazerCrc(reply);
+      return reply;
+    },
+  };
+
+  return { transport, sentCommands, state };
+}
+
+describe('V2XDeviceClient.pollTelemetry', () => {
+  it('reads only getDpiXY (0x04/0x85) and getBatteryLevel (0x07/0x80) and matches DPI stage', async () => {
+    const stages = [
+      { x: 400, y: 400 },
+      { x: 800, y: 800 },
+      { x: 1600, y: 1600 },
+      { x: 3200, y: 3200 },
+    ];
+    const { transport, sentCommands, state } = createTelemetryMockTransport({
+      dpi: { x: 1600, y: 1600 },
+      batteryRaw: 204, // ~80%
+    });
+    const client = new V2XDeviceClient(transport);
+
+    let nowMs = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => {
+      nowMs += 12;
+      return nowMs;
+    });
+
+    const telemetry = await client.pollTelemetry(stages);
+    expect(telemetry).not.toBeNull();
+    expect(telemetry?.activeDpi).toEqual({ x: 1600, y: 1600 });
+    expect(telemetry?.activeStageIndex).toBe(3);
+    expect(telemetry?.batteryRaw).toBe(204);
+    expect(telemetry?.batteryPercent).toBe(80);
+    expect(telemetry?.rttMs).toBeGreaterThan(0);
+    expect(sentCommands).toEqual([
+      { commandClass: 0x04, commandId: 0x85 },
+      { commandClass: 0x07, commandId: 0x80 },
+    ]);
+
+    // Simulate physical DPI- button press on mouse to stage 1 (400x400)
+    state.dpi = { x: 400, y: 400 };
+    const updated = await client.pollTelemetry(stages);
+    expect(updated?.activeStageIndex).toBe(1);
+
+    // Unmatched custom DPI returns null stage index rather than clobbering
+    state.dpi = { x: 1250, y: 1250 };
+    const unmatched = await client.pollTelemetry(stages);
+    expect(unmatched?.activeDpi).toEqual({ x: 1250, y: 1250 });
+    expect(unmatched?.activeStageIndex).toBeNull();
+  });
+
+  it('skips polling when busy flag is true or a write/poll is already in flight', async () => {
+    let releaseWrite!: () => void;
+    const writeGate = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+
+    const { transport, sentCommands } = createTelemetryMockTransport({
+      onSend: async (commandClass, commandId) => {
+        if (commandClass === 0x04 && commandId === 0x05) {
+          await writeGate;
+        }
+      },
+    });
+    const client = new V2XDeviceClient(transport);
+
+    // Explicit busy flag skips immediately
+    await expect(client.pollTelemetry(undefined, { busy: true })).resolves.toBeNull();
+    expect(sentCommands).toHaveLength(0);
+
+    // In-flight write blocks concurrent pollTelemetry()
+    const writePromise = client.setDpiXY(1600, 1600);
+    expect(client.isBusy()).toBe(true);
+    await expect(client.pollTelemetry()).resolves.toBeNull();
+    expect(sentCommands).toEqual([{ commandClass: 0x04, commandId: 0x05 }]);
+
+    releaseWrite();
+    await writePromise;
+    expect(client.isBusy()).toBe(false);
+
+    // Concurrent pollTelemetry() calls do not overlap
+    let releasePoll!: () => void;
+    const pollGate = new Promise<void>((resolve) => {
+      releasePoll = resolve;
+    });
+    const slowMock = createTelemetryMockTransport({
+      onSend: async () => {
+        await pollGate;
+      },
+    });
+    const slowClient = new V2XDeviceClient(slowMock.transport);
+    const firstPoll = slowClient.pollTelemetry();
+    await expect(slowClient.pollTelemetry()).resolves.toBeNull();
+    releasePoll();
+    await expect(firstPoll).resolves.not.toBeNull();
+  });
+
+  it('matchDpiStageIndex handles empty/missing stages and exact X/Y matching', () => {
+    expect(matchDpiStageIndex({ x: 800, y: 800 })).toBeNull();
+    expect(matchDpiStageIndex({ x: 800, y: 800 }, [])).toBeNull();
+    expect(
+      matchDpiStageIndex({ x: 800, y: 1000 }, [
+        { x: 800, y: 800 },
+        { x: 800, y: 1000 },
+      ]),
+    ).toBe(2);
   });
 });

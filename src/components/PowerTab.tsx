@@ -1,8 +1,9 @@
-import { BatteryCharging, RefreshCw } from 'lucide-react';
+import { BatteryCharging, ChevronDown, RefreshCw } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useState } from 'react';
 import { ClickSpark, CountUp, SpotlightCard } from '@/components/react-bits';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   CardAction,
@@ -11,6 +12,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Progress } from '@/components/ui/progress';
 import { Slider } from '@/components/ui/slider';
 
@@ -41,6 +43,7 @@ export const PowerTab: React.FC<PowerTabProps> = ({
     Math.max(1, Math.min(15, Math.round(idleTimeSec / 60))),
   );
   const [lowPct, setLowPct] = useState<number>(lowBatteryPercent);
+  const [thresholdsOpen, setThresholdsOpen] = useState<boolean>(false);
 
   useEffect(() => {
     setIdleMin(Math.max(1, Math.min(15, Math.round(idleTimeSec / 60))));
@@ -68,12 +71,12 @@ export const PowerTab: React.FC<PowerTabProps> = ({
         : 'text-primary';
 
   return (
-    <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+    <div className="flex min-w-0 flex-col gap-5">
       <SpotlightCard
         spotlightColor={heroSpotlightColor}
         intensity={0.07}
         borderGlow={0.22}
-        className="min-w-0 py-5 lg:col-span-2"
+        className="min-w-0 py-5"
       >
         <CardHeader className="px-6">
           <CardTitle className="font-display text-base font-semibold text-foreground">
@@ -139,100 +142,133 @@ export const PowerTab: React.FC<PowerTabProps> = ({
         </CardContent>
       </SpotlightCard>
 
-      <SpotlightCard intensity={0.07} borderGlow={0.22} className="min-w-0 py-5">
-        <CardHeader className="px-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <CardTitle className="font-display text-base font-semibold text-foreground">
-              Wireless Power Saving (Sleep)
-            </CardTitle>
-            <span className="rounded-md border border-primary/35 bg-primary/10 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#dffbd9] tabular-nums">
-              {idleMin} min ({idleMin * 60}s)
-            </span>
-          </div>
-          <CardDescription>
-            Automatically put the optical sensor and 2.4 GHz radio into idle sleep when the mouse is
-            stationary. Move or click to wake immediately.
-          </CardDescription>
-        </CardHeader>
-
-        <CardContent className="flex flex-col gap-4 px-6">
-          <div className="flex flex-col gap-2">
-            <Slider
-              aria-label="Idle Sleep Minutes"
-              min={1}
-              max={15}
-              step={1}
-              value={[idleMin]}
-              onValueChange={([v]) => setIdleMin(v)}
-            />
-            <div className="flex justify-between font-mono text-xs text-muted-foreground tabular-nums">
-              <span>1 min (60s)</span>
-              <span>8 min</span>
-              <span>15 min (900s)</span>
-            </div>
-          </div>
-
-          <ClickSpark className="inline-block w-fit" disabled={busy}>
-            <Button
+      <Collapsible open={thresholdsOpen} onOpenChange={setThresholdsOpen}>
+        <div className="rounded-xl border border-border bg-card shadow-[0_1px_2px_0_rgba(0,0,0,0.35)]">
+          <CollapsibleTrigger asChild>
+            <button
               type="button"
-              className="w-fit font-display font-semibold"
-              disabled={busy}
-              onClick={() => onSaveIdleMinutes(idleMin)}
+              className="flex w-full items-center justify-between gap-3 rounded-xl px-6 py-4 text-left transition-colors hover:bg-white/[0.03] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             >
-              Apply Sleep Timer ({idleMin} min)
-            </Button>
-          </ClickSpark>
-        </CardContent>
-      </SpotlightCard>
+              <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+                <span className="font-display text-sm font-semibold text-foreground">
+                  Power Saving &amp; Thresholds
+                </span>
+                <Badge
+                  variant="outline"
+                  className="border-border/80 bg-background/70 font-mono text-xs text-muted-foreground tabular-nums"
+                >
+                  {idleMin} min sleep · {lowPct}% low
+                </Badge>
+              </div>
+              <ChevronDown
+                className={`size-4 shrink-0 text-muted-foreground transition-transform duration-200 ${
+                  thresholdsOpen ? 'rotate-180' : ''
+                }`}
+                aria-hidden="true"
+              />
+            </button>
+          </CollapsibleTrigger>
 
-      <SpotlightCard intensity={0.07} borderGlow={0.22} className="min-w-0 py-5">
-        <CardHeader className="px-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <CardTitle className="font-display text-base font-semibold text-foreground">
-              Low Power Mode Threshold
-            </CardTitle>
-            <span className="rounded-md border border-primary/35 bg-primary/10 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#dffbd9] tabular-nums">
-              {lowPct}% (0x{lowBatteryRaw.toString(16).padStart(2, '0').toUpperCase()})
-            </span>
-          </div>
-          <CardDescription>
-            Enter battery-conservation warning below this charge percentage. Firmware maps{' '}
-            <code className="rounded bg-background/70 px-1.5 py-0.5 font-mono text-xs text-foreground">
-              0x0C..0x3F
-            </code>{' '}
-            (~5% to 25%).
-          </CardDescription>
-        </CardHeader>
+          <CollapsibleContent className="border-t border-border/70 p-5">
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+              <SpotlightCard intensity={0.07} borderGlow={0.22} className="min-w-0 py-5">
+                <CardHeader className="px-6">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <CardTitle className="font-display text-base font-semibold text-foreground">
+                      Wireless Power Saving (Sleep)
+                    </CardTitle>
+                    <span className="rounded-md border border-primary/35 bg-primary/10 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#dffbd9] tabular-nums">
+                      {idleMin} min ({idleMin * 60}s)
+                    </span>
+                  </div>
+                  <CardDescription>
+                    Automatically put the optical sensor and 2.4 GHz radio into idle sleep when the
+                    mouse is stationary. Move or click to wake immediately.
+                  </CardDescription>
+                </CardHeader>
 
-        <CardContent className="flex flex-col gap-4 px-6">
-          <div className="flex flex-col gap-2">
-            <Slider
-              aria-label="Low Battery Threshold Percent"
-              min={5}
-              max={25}
-              step={1}
-              value={[lowPct]}
-              onValueChange={([v]) => setLowPct(v)}
-            />
-            <div className="flex justify-between font-mono text-xs text-muted-foreground tabular-nums">
-              <span>5%</span>
-              <span>15%</span>
-              <span>25%</span>
+                <CardContent className="flex flex-col gap-4 px-6">
+                  <div className="flex flex-col gap-2">
+                    <Slider
+                      aria-label="Idle Sleep Minutes"
+                      min={1}
+                      max={15}
+                      step={1}
+                      value={[idleMin]}
+                      onValueChange={([v]) => setIdleMin(v)}
+                    />
+                    <div className="flex justify-between font-mono text-xs text-muted-foreground tabular-nums">
+                      <span>1 min (60s)</span>
+                      <span>8 min</span>
+                      <span>15 min (900s)</span>
+                    </div>
+                  </div>
+
+                  <ClickSpark className="inline-block w-fit" disabled={busy}>
+                    <Button
+                      type="button"
+                      className="w-fit font-display font-semibold"
+                      disabled={busy}
+                      onClick={() => onSaveIdleMinutes(idleMin)}
+                    >
+                      Apply Sleep Timer ({idleMin} min)
+                    </Button>
+                  </ClickSpark>
+                </CardContent>
+              </SpotlightCard>
+
+              <SpotlightCard intensity={0.07} borderGlow={0.22} className="min-w-0 py-5">
+                <CardHeader className="px-6">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <CardTitle className="font-display text-base font-semibold text-foreground">
+                      Low Power Mode Threshold
+                    </CardTitle>
+                    <span className="rounded-md border border-primary/35 bg-primary/10 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#dffbd9] tabular-nums">
+                      {lowPct}% (0x{lowBatteryRaw.toString(16).padStart(2, '0').toUpperCase()})
+                    </span>
+                  </div>
+                  <CardDescription>
+                    Enter battery-conservation warning below this charge percentage. Firmware maps{' '}
+                    <code className="rounded bg-background/70 px-1.5 py-0.5 font-mono text-xs text-foreground">
+                      0x0C..0x3F
+                    </code>{' '}
+                    (~5% to 25%).
+                  </CardDescription>
+                </CardHeader>
+
+                <CardContent className="flex flex-col gap-4 px-6">
+                  <div className="flex flex-col gap-2">
+                    <Slider
+                      aria-label="Low Battery Threshold Percent"
+                      min={5}
+                      max={25}
+                      step={1}
+                      value={[lowPct]}
+                      onValueChange={([v]) => setLowPct(v)}
+                    />
+                    <div className="flex justify-between font-mono text-xs text-muted-foreground tabular-nums">
+                      <span>5%</span>
+                      <span>15%</span>
+                      <span>25%</span>
+                    </div>
+                  </div>
+
+                  <ClickSpark className="inline-block w-fit" disabled={busy}>
+                    <Button
+                      type="button"
+                      className="w-fit font-display font-semibold"
+                      disabled={busy}
+                      onClick={() => onSaveLowBatteryPercent(lowPct)}
+                    >
+                      Save Threshold ({lowPct}%)
+                    </Button>
+                  </ClickSpark>
+                </CardContent>
+              </SpotlightCard>
             </div>
-          </div>
-
-          <ClickSpark className="inline-block w-fit" disabled={busy}>
-            <Button
-              type="button"
-              className="w-fit font-display font-semibold"
-              disabled={busy}
-              onClick={() => onSaveLowBatteryPercent(lowPct)}
-            >
-              Save Threshold ({lowPct}%)
-            </Button>
-          </ClickSpark>
-        </CardContent>
-      </SpotlightCard>
+          </CollapsibleContent>
+        </div>
+      </Collapsible>
     </div>
   );
 };
