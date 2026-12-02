@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+
+# Build & TypeScript incremental artifacts
+dist/
+*.tsbuildinfo
+.vite/
+
+# Native compiled bridge binary (rebuilt locally from server/RazerHidHelper.cs)
+server/bin/
+
+# Tests & coverage
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+coverage/
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+npm-debug.log*
+
+# Tooling & OS artifacts
+graphify-out/
+.DS_Store
+Thumbs.db

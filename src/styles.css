@@ -1,0 +1,196 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-display: "Bahnschrift", "Barlow Semi Condensed", "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Segoe UI", "Roboto", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", monospace;
+  --radius-sm: calc(var(--radius) - 3px);
+  --radius-md: calc(var(--radius) - 1px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+}
+
+:root,
+.dark {
+  --radius: 0.45rem;
+  --background: #101010;
+  --foreground: #f3f3f3;
+  --card: #18191b;
+  --card-foreground: #f3f3f3;
+  --popover: #141517;
+  --popover-foreground: #f3f3f3;
+  --primary: #44d62c;
+  --primary-foreground: #071205;
+  --secondary: #242629;
+  --secondary-foreground: #f3f3f3;
+  --muted: #1e2022;
+  --muted-foreground: #9ba0a6;
+  --accent: #2a2c30;
+  --accent-foreground: #ffffff;
+  --destructive: #c62828;
+  --destructive-foreground: #ffffff;
+  --border: #282a2d;
+  --input: #383b40;
+  --ring: #44d62c;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    scrollbar-width: thin;
+    scrollbar-color: #383b40 transparent;
+  }
+  html {
+    height: 100%;
+    color-scheme: dark;
+    scroll-behavior: smooth;
+  }
+  body,
+  #root {
+    min-height: 100vh;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-family: var(--font-sans);
+    caret-color: var(--primary);
+  }
+  ::selection {
+    background-color: color-mix(in srgb, var(--primary) 26%, transparent);
+    color: var(--foreground);
+  }
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background-color: #34373c;
+    border: 2px solid transparent;
+    border-radius: 9999px;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: #4d5158;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.synapse-canvas {
+  background: radial-gradient(circle at 50% 24%, #171917 0%, #121312 65%, #101010 100%);
+}
+
+.callout-btn {
+  cursor: pointer;
+  transition:
+    opacity 0.14s ease,
+    filter 0.14s ease;
+}
+
+/* -------------------------------------------------------------------------- */
+/* React Bits & Motion-Reduced UI Helpers                                     */
+/* -------------------------------------------------------------------------- */
+
+@keyframes lattice-on {
+  0%,
+  100% {
+    opacity: var(--ll-idle);
+  }
+  18%,
+  42% {
+    opacity: var(--ll-peak);
+  }
+  62% {
+    opacity: var(--ll-idle);
+  }
+}
+
+@keyframes lattice-on-45 {
+  0%,
+  100% {
+    opacity: var(--ll-idle);
+  }
+  13%,
+  31% {
+    opacity: var(--ll-peak);
+  }
+  45% {
+    opacity: var(--ll-idle);
+  }
+}
+
+@keyframes lattice-on-35 {
+  0%,
+  100% {
+    opacity: var(--ll-idle);
+  }
+  10%,
+  24% {
+    opacity: var(--ll-peak);
+  }
+  35% {
+    opacity: var(--ll-idle);
+  }
+}
+
+@keyframes lattice-on-25 {
+  0%,
+  100% {
+    opacity: var(--ll-idle);
+  }
+  7%,
+  17% {
+    opacity: var(--ll-peak);
+  }
+  25% {
+    opacity: var(--ll-idle);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .callout-btn {
+    transition: none;
+  }
+  .ll-run {
+    --ll-peak: 0.7;
+  }
+  .ll-run > span {
+    animation-delay: 0ms !important;
+    animation-duration: 1400ms !important;
+  }
+  .ll-mark {
+    transform: none !important;
+  }
+  .ll-text {
+    filter: none !important;
+  }
+}
