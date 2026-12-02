@@ -69,13 +69,21 @@ export const App: React.FC = () => {
   const [bridgeAvailable, setBridgeAvailable] = useState<boolean>(false);
   const [livePaused, setLivePaused] = useState<boolean>(false);
   const [liveRttMs, setLiveRttMs] = useState<number | null>(null);
+  const [liveStatusError, setLiveStatusError] = useState<string | null>(null);
   const [docHidden, setDocHidden] = useState<boolean>(() =>
     typeof document !== 'undefined' ? document.hidden : false,
   );
 
   const clientRef = useRef<V2XDeviceClient | null>(null);
+  const traceUnsubRef = useRef<(() => void) | null>(null);
+  const connectEpochRef = useRef<number>(0);
   const busyRef = useRef<boolean>(false);
   const stagesRef = useRef<DpiStage[] | undefined>(undefined);
+
+  const setBusyState = useCallback((next: boolean) => {
+    busyRef.current = next;
+    setBusy(next);
+  }, []);
 
   busyRef.current = busy;
   stagesRef.current = snapshot?.stages;
@@ -85,57 +93,100 @@ export const App: React.FC = () => {
       nextClient: V2XDeviceClient,
       options?: { initialBanner?: { kind: 'info' | 'error'; text: string } | null },
     ) => {
-      if (clientRef.current) {
-        try {
-          await clientRef.current.getTransport().close?.();
-        } catch {
-          // Ignore close failures on the previous transport when switching transports.
-        }
-      }
+      const epoch = ++connectEpochRef.current;
+      const previousClient = clientRef.current;
+      const unsubNextTrace = nextClient.onTrace((entry) => {
+        setTraces((prev) => [entry, ...prev].slice(0, 120));
+      });
 
-      const bindClient = (target: V2XDeviceClient) => {
-        clientRef.current = target;
-        setClient(target);
-        target.onTrace((entry) => {
-          setTraces((prev) => [entry, ...prev].slice(0, 120));
-        });
-      };
-
-      bindClient(nextClient);
-      setLiveRttMs(null);
-      setLivePaused(false);
-      setBusy(true);
+      setBusyState(true);
       try {
         const eps = (await nextClient.getTransport().getEndpoints?.()) ?? [];
-        setEndpoints(eps);
         const snap = await nextClient.readFullSnapshot();
-        setSnapshot(snap);
-        setBanner(options?.initialBanner ?? null);
-      } catch (err) {
-        if (nextClient.getTransport().id === 'bridge') {
+
+        if (connectEpochRef.current !== epoch) {
+          unsubNextTrace();
           try {
             await nextClient.getTransport().close?.();
           } catch {
-            // Ignore close errors while falling back to Demo Simulator.
+            // Ignore close errors for superseded connection attempts.
+          }
+          return;
+        }
+
+        traceUnsubRef.current?.();
+        traceUnsubRef.current = unsubNextTrace;
+
+        if (previousClient && previousClient !== nextClient) {
+          try {
+            await previousClient.getTransport().close?.();
+          } catch {
+            // Ignore close failures on the previous transport when switching transports.
+          }
+        }
+
+        clientRef.current = nextClient;
+        setClient(nextClient);
+        setEndpoints(eps);
+        setSnapshot(snap);
+        setLiveRttMs(null);
+        setLivePaused(false);
+        setLiveStatusError(null);
+        setBanner(options?.initialBanner ?? null);
+      } catch (err) {
+        unsubNextTrace();
+        try {
+          await nextClient.getTransport().close?.();
+        } catch {
+          // Ignore close errors when rolling back a failed connection attempt.
+        }
+
+        if (connectEpochRef.current !== epoch) {
+          return;
+        }
+
+        if (nextClient.getTransport().id === 'bridge' || !previousClient) {
+          if (previousClient) {
+            traceUnsubRef.current?.();
+            traceUnsubRef.current = null;
+            try {
+              await previousClient.getTransport().close?.();
+            } catch {
+              // Ignore close errors while falling back to Demo Simulator.
+            }
           }
           const demoClient = new V2XDeviceClient(createDemoTransport());
-          bindClient(demoClient);
+          const unsubDemoTrace = demoClient.onTrace((entry) => {
+            setTraces((prev) => [entry, ...prev].slice(0, 120));
+          });
+          traceUnsubRef.current = unsubDemoTrace;
+          clientRef.current = demoClient;
+          setClient(demoClient);
           const demoEps = (await demoClient.getTransport().getEndpoints?.()) ?? [];
           setEndpoints(demoEps);
           const demoSnap = await demoClient.readFullSnapshot();
           setSnapshot(demoSnap);
+          setLiveRttMs(null);
+          setLivePaused(false);
+          setLiveStatusError(null);
+          const errText = err instanceof Error ? err.message : String(err);
           setBanner({
             kind: 'error',
-            text: `Windows HID Bridge read failed (${err instanceof Error ? err.message : String(err)}) — using Demo Simulator.`,
+            text:
+              nextClient.getTransport().id === 'bridge'
+                ? `Windows HID Bridge read failed (${errText}) — using Demo Simulator.`
+                : `${errText} — using Demo Simulator.`,
           });
           return;
         }
         throw err;
       } finally {
-        setBusy(false);
+        if (connectEpochRef.current === epoch) {
+          setBusyState(false);
+        }
       }
     },
-    [],
+    [setBusyState],
   );
 
   const connectAuto = useCallback(async () => {
@@ -145,7 +196,11 @@ export const App: React.FC = () => {
       return;
     }
 
+    const startEpoch = connectEpochRef.current;
     const status = await probeBridgeStatus();
+    if (connectEpochRef.current !== startEpoch) {
+      return;
+    }
     setBridgeAvailable(Boolean(status));
     if (status?.deviceConnected) {
       await attachClient(new V2XDeviceClient(createBridgeTransport()));
@@ -169,6 +224,8 @@ export const App: React.FC = () => {
   useEffect(() => {
     void connectAuto();
     return () => {
+      traceUnsubRef.current?.();
+      traceUnsubRef.current = null;
       void clientRef.current?.getTransport().close?.();
     };
   }, [connectAuto]);
@@ -193,6 +250,8 @@ export const App: React.FC = () => {
     }
 
     let cancelled = false;
+    let consecutiveFailures = 0;
+
     const poll = async () => {
       if (cancelled || busyRef.current) return;
       try {
@@ -200,6 +259,8 @@ export const App: React.FC = () => {
           busy: busyRef.current,
         });
         if (cancelled || !telemetry) return;
+        consecutiveFailures = 0;
+        setLiveStatusError(null);
         setLiveRttMs(telemetry.rttMs);
         setSnapshot((prev) =>
           prev
@@ -212,11 +273,25 @@ export const App: React.FC = () => {
               }
             : prev,
         );
-      } catch {
-        // Ignore transient live telemetry read errors so polling does not disrupt UI.
+      } catch (err) {
+        if (cancelled) return;
+        consecutiveFailures++;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isFatal = /blocked|NotAllowedError|SecurityError|disconnected|closed/i.test(msg);
+        if (isFatal || consecutiveFailures >= 3) {
+          setLiveStatusError(msg);
+          setLivePaused(true);
+          setBanner({
+            kind: 'error',
+            text: isFatal
+              ? msg
+              : `Live telemetry paused after ${consecutiveFailures} failed reads (${msg}). Wake the mouse or check the transport connection, then press Resume.`,
+          });
+        }
       }
     };
 
+    void poll();
     const timerId = window.setInterval(() => {
       void poll();
     }, 2000);
@@ -228,7 +303,7 @@ export const App: React.FC = () => {
   }, [client, isLiveHardware, livePaused, docHidden]);
 
   async function handleConnectBridge() {
-    setBusy(true);
+    setBusyState(true);
     try {
       const status = await probeBridgeStatus();
       setBridgeAvailable(Boolean(status));
@@ -247,18 +322,20 @@ export const App: React.FC = () => {
       await attachClient(new V2XDeviceClient(createBridgeTransport()));
     } catch (err) {
       setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
-      setBusy(false);
+    } finally {
+      setBusyState(false);
     }
   }
 
   async function handleConnectWebHid() {
-    setBusy(true);
+    setBusyState(true);
     try {
       const tr = await connectViaWebHid();
       await attachClient(new V2XDeviceClient(tr));
     } catch (err) {
       setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
-      setBusy(false);
+    } finally {
+      setBusyState(false);
     }
   }
 
@@ -268,7 +345,7 @@ export const App: React.FC = () => {
 
   async function handleSyncFromMouse() {
     if (!client) return;
-    setBusy(true);
+    setBusyState(true);
     try {
       const snap = await client.readFullSnapshot();
       setSnapshot(snap);
@@ -276,7 +353,7 @@ export const App: React.FC = () => {
     } catch (err) {
       setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
-      setBusy(false);
+      setBusyState(false);
     }
   }
 
@@ -286,10 +363,12 @@ export const App: React.FC = () => {
     binding: ButtonBinding,
   ) {
     if (!client || !snapshot) return;
-    setBusy(true);
+    setBusyState(true);
     try {
-      await client.setButtonAssignment(buttonId, layer, binding);
-      const refreshedLayer = await client.getButtonLayerList(layer);
+      const refreshedLayer = await client.runExclusive(async () => {
+        await client.setButtonAssignment(buttonId, layer, binding);
+        return client.getButtonLayerList(layer);
+      });
       setSnapshot((prev) =>
         prev
           ? {
@@ -305,18 +384,20 @@ export const App: React.FC = () => {
     } catch (err) {
       setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
-      setBusy(false);
+      setBusyState(false);
     }
   }
 
   async function handleResetLayer(layer: LayerMode) {
     if (!client || !snapshot) return;
-    setBusy(true);
+    setBusyState(true);
     try {
-      for (const meta of V2X_BUTTONS) {
-        await client.setButtonAssignment(meta.id, layer, meta.defaultBinding);
-      }
-      const refreshed = await client.getButtonLayerList(layer);
+      const refreshed = await client.runExclusive(async () => {
+        for (const meta of V2X_BUTTONS) {
+          await client.setButtonAssignment(meta.id, layer, meta.defaultBinding);
+        }
+        return client.getButtonLayerList(layer);
+      });
       setSnapshot((prev) =>
         prev
           ? {
@@ -329,21 +410,24 @@ export const App: React.FC = () => {
     } catch (err) {
       setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
-      setBusy(false);
+      setBusyState(false);
     }
   }
 
   async function handleApplyDpiStages(activeIndex: number, nextStages: DpiStage[]) {
     if (!client || !snapshot) return;
-    setBusy(true);
+    setBusyState(true);
     try {
-      await client.setDpiStages(activeIndex, nextStages);
-      const selected = nextStages[Math.max(0, activeIndex - 1)] ?? nextStages[0];
-      if (selected) {
-        await client.setDpiXY(selected.x, selected.y);
-      }
-      const verified = await client.getDpiStages();
-      const verifiedXY = await client.getDpiXY();
+      const { verified, verifiedXY } = await client.runExclusive(async () => {
+        await client.setDpiStages(activeIndex, nextStages);
+        const selected = nextStages[Math.max(0, activeIndex - 1)] ?? nextStages[0];
+        if (selected) {
+          await client.setDpiXY(selected.x, selected.y);
+        }
+        const nextVerified = await client.getDpiStages();
+        const nextVerifiedXY = await client.getDpiXY();
+        return { verified: nextVerified, verifiedXY: nextVerifiedXY };
+      });
       setSnapshot((prev) =>
         prev
           ? {
@@ -358,28 +442,30 @@ export const App: React.FC = () => {
     } catch (err) {
       setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
-      setBusy(false);
+      setBusyState(false);
     }
   }
 
   async function handleChangePollingRate(hz: PollingRateHz) {
     if (!client || !snapshot) return;
-    setBusy(true);
+    setBusyState(true);
     try {
-      await client.setPollingRate(hz);
-      const verified = await client.getPollingRate();
+      const verified = await client.runExclusive(async () => {
+        await client.setPollingRate(hz);
+        return client.getPollingRate();
+      });
       setSnapshot((prev) => (prev ? { ...prev, pollingRate: verified } : prev));
       setBanner(null);
     } catch (err) {
       setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
-      setBusy(false);
+      setBusyState(false);
     }
   }
 
   async function handleRefreshBattery() {
     if (!client || !snapshot) return;
-    setBusy(true);
+    setBusyState(true);
     try {
       const bat = await client.getBatteryPercent();
       setSnapshot((prev) =>
@@ -388,13 +474,13 @@ export const App: React.FC = () => {
     } catch (err) {
       setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
-      setBusy(false);
+      setBusyState(false);
     }
   }
 
   async function handleSaveIdleMinutes(minutes: number) {
     if (!client || !snapshot) return;
-    setBusy(true);
+    setBusyState(true);
     try {
       const sec = await client.setIdleTimeSec(minutes * 60);
       setSnapshot((prev) => (prev ? { ...prev, idleTimeSec: sec } : prev));
@@ -402,13 +488,13 @@ export const App: React.FC = () => {
     } catch (err) {
       setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
-      setBusy(false);
+      setBusyState(false);
     }
   }
 
   async function handleSaveLowBatteryPercent(percent: number) {
     if (!client || !snapshot) return;
-    setBusy(true);
+    setBusyState(true);
     try {
       const saved = await client.setLowBatteryThreshold(percent);
       setSnapshot((prev) =>
@@ -420,33 +506,35 @@ export const App: React.FC = () => {
     } catch (err) {
       setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
-      setBusy(false);
+      setBusyState(false);
     }
   }
 
   async function handleApplyProfile(profile: SavedV2XProfile) {
     if (!client) return;
-    setBusy(true);
+    setBusyState(true);
     try {
-      await client.setPollingRate(profile.pollingRate);
-      await client.setDpiStages(profile.activeStageIndex, profile.stages);
-      const activeStage = profile.stages[Math.max(0, profile.activeStageIndex - 1)];
-      if (activeStage) await client.setDpiXY(activeStage.x, activeStage.y);
-      await client.setIdleTimeSec(profile.idleTimeSec);
-      await client.setLowBatteryThreshold(profile.lowBatteryThresholdPercent);
-      for (const meta of V2X_BUTTONS) {
-        const std = profile.buttons.standard[meta.id];
-        if (std) await client.setButtonAssignment(meta.id, 'standard', std);
-        const hs = profile.buttons.hypershift[meta.id];
-        if (hs) await client.setButtonAssignment(meta.id, 'hypershift', hs);
-      }
-      const snap = await client.readFullSnapshot();
+      const snap = await client.runExclusive(async () => {
+        await client.setPollingRate(profile.pollingRate);
+        await client.setDpiStages(profile.activeStageIndex, profile.stages);
+        const activeStage = profile.stages[Math.max(0, profile.activeStageIndex - 1)];
+        if (activeStage) await client.setDpiXY(activeStage.x, activeStage.y);
+        await client.setIdleTimeSec(profile.idleTimeSec);
+        await client.setLowBatteryThreshold(profile.lowBatteryThresholdPercent);
+        for (const meta of V2X_BUTTONS) {
+          const std = profile.buttons.standard[meta.id];
+          if (std) await client.setButtonAssignment(meta.id, 'standard', std);
+          const hs = profile.buttons.hypershift[meta.id];
+          if (hs) await client.setButtonAssignment(meta.id, 'hypershift', hs);
+        }
+        return client.readFullSnapshot();
+      });
       setSnapshot(snap);
       setBanner({ kind: 'info', text: `Flashed preset "${profile.name}" to hardware.` });
     } catch (err) {
       setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
-      setBusy(false);
+      setBusyState(false);
     }
   }
 
@@ -494,11 +582,11 @@ export const App: React.FC = () => {
                 variant="outline"
                 className={
                   isLiveHardware
-                    ? 'gap-2 border-primary/45 bg-primary/12 px-2.5 py-1 text-xs text-[#dffbd9]'
-                    : 'gap-2 border-border/80 bg-card/80 px-2.5 py-1 text-xs text-muted-foreground'
+                    ? 'max-w-full gap-2 border-primary/45 bg-primary/12 px-2.5 py-1 text-xs text-[#dffbd9]'
+                    : 'max-w-full gap-2 border-border/80 bg-card/80 px-2.5 py-1 text-xs text-muted-foreground'
                 }
               >
-                <span className="relative flex size-2" aria-hidden="true">
+                <span className="relative flex size-2 shrink-0" aria-hidden="true">
                   {isLiveHardware && (
                     <span className="absolute inline-flex h-full w-full rounded-full bg-primary opacity-75 motion-safe:animate-ping" />
                   )}
@@ -508,27 +596,39 @@ export const App: React.FC = () => {
                     }`}
                   />
                 </span>
-                <span>{client?.getTransport().displayName ?? 'Connecting...'}</span>
+                <span className="truncate">
+                  {client?.getTransport().displayName ?? 'Connecting...'}
+                </span>
               </Badge>
 
               {isLiveHardware && (
-                <div className="flex items-center gap-1 rounded-full border border-border/80 bg-card/80 px-2.5 py-0.5 text-xs tabular-nums">
+                <div
+                  className="flex items-center gap-1 rounded-full border border-border/80 bg-card/80 px-2.5 py-0.5 text-xs tabular-nums"
+                  title={liveStatusError ?? undefined}
+                >
                   <span
                     className={
-                      livePaused || docHidden
-                        ? 'text-muted-foreground'
-                        : 'font-medium text-[#dffbd9]'
+                      liveStatusError
+                        ? 'text-red-300'
+                        : livePaused || docHidden
+                          ? 'text-muted-foreground'
+                          : 'font-medium text-[#dffbd9]'
                     }
                   >
-                    {livePaused || docHidden
-                      ? 'Paused'
-                      : liveRttMs !== null
-                        ? `Live · ${liveRttMs} ms`
-                        : 'Live · -- ms'}
+                    {liveStatusError
+                      ? 'Offline'
+                      : livePaused || docHidden
+                        ? 'Paused'
+                        : liveRttMs !== null
+                          ? `Live · ${liveRttMs} ms`
+                          : 'Live · -- ms'}
                   </span>
                   <button
                     type="button"
-                    onClick={() => setLivePaused((prev) => !prev)}
+                    onClick={() => {
+                      setLiveStatusError(null);
+                      setLivePaused((prev) => !prev);
+                    }}
                     aria-label={livePaused ? 'Resume live telemetry' : 'Pause live telemetry'}
                     aria-pressed={livePaused}
                     className="ml-1 inline-flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-white/10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
@@ -694,7 +794,9 @@ export const App: React.FC = () => {
                       onClick: handleConnectWebHid,
                       icon: undefined,
                       title: platformCaps.hasWebHid
-                        ? 'Direct browser WebHID picker (macOS / Linux)'
+                        ? platformCaps.isWindows
+                          ? 'Direct browser WebHID picker (Windows Chromium blocks Mouse 0001:0002 feature reports — use Connect Bridge if writes are blocked)'
+                          : 'Direct browser WebHID picker (macOS / Linux)'
                         : 'WebHID is not supported in this browser',
                     },
                     {
@@ -759,11 +861,11 @@ export const App: React.FC = () => {
                     variant={banner.kind === 'error' ? 'destructive' : 'default'}
                     className={
                       banner.kind === 'error'
-                        ? 'mb-4 flex items-start justify-between gap-3 border-destructive/55 bg-destructive/15 py-2.5 text-red-200 sm:items-center'
-                        : 'mb-4 flex items-start justify-between gap-3 border-primary/45 bg-primary/10 py-2.5 text-[#dffbd9] sm:items-center'
+                        ? 'mb-4 flex min-w-0 items-start justify-between gap-3 overflow-hidden border-destructive/55 bg-destructive/15 py-2.5 text-red-200 sm:items-center'
+                        : 'mb-4 flex min-w-0 items-start justify-between gap-3 overflow-hidden border-primary/45 bg-primary/10 py-2.5 text-[#dffbd9] sm:items-center'
                     }
                   >
-                    <AlertDescription className="block min-w-0 flex-1 break-words text-current">
+                    <AlertDescription className="block min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-current">
                       {banner.text}
                     </AlertDescription>
                     <Button

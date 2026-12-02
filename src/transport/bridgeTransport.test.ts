@@ -20,6 +20,13 @@ import {
   resolveBridgeBaseUrl,
   shouldAutoProbeBridge,
 } from './bridgeTransport';
+import {
+  connectViaWebHid,
+  describeWebHidCollections,
+  formatWebHidError,
+  type MinimalHidDevice,
+  selectWebHidDevice,
+} from './webhidTransport';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -470,5 +477,284 @@ describe('V2XDeviceClient.pollTelemetry', () => {
         { x: 800, y: 1000 },
       ]),
     ).toBe(2);
+  });
+
+  it('blocks pollTelemetry during readFullSnapshot/runExclusive and retries wireless Busy replies', async () => {
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+
+    let dpiAttempts = 0;
+    let lastTx: Uint8Array = new Uint8Array(90);
+    const transport: HidTransport = {
+      id: 'webhid',
+      displayName: 'WebHID (Razer DeathAdder V2 X HyperSpeed)',
+      isWirelessReceiver: true,
+      async sendFeatureReport(_reportId: number, payload90: Uint8Array): Promise<void> {
+        lastTx = payload90.slice();
+        const tx = parseRazerReport(payload90);
+        if (tx.header.commandClass === 0x00 && tx.header.commandId === 0x81) {
+          await readGate;
+        }
+      },
+      async receiveFeatureReport(): Promise<Uint8Array> {
+        const tx = parseRazerReport(lastTx);
+        const reply = buildRazerReport(
+          {
+            dataSize: tx.header.dataSize,
+            commandClass: tx.header.commandClass,
+            commandId: tx.header.commandId,
+            label: 'mock',
+          },
+          [],
+          { transactionId: tx.header.transactionId },
+        );
+        if (
+          tx.header.commandClass === V2X_COMMANDS.getDpiXY.commandClass &&
+          tx.header.commandId === V2X_COMMANDS.getDpiXY.commandId
+        ) {
+          dpiAttempts++;
+          if (dpiAttempts <= 2) {
+            reply[0] = RazerStatus.Busy;
+            reply[88] = calculateRazerCrc(reply);
+            return reply;
+          }
+          reply[8] = 0x01;
+          reply[9] = (1600 >> 8) & 0xff;
+          reply[10] = 1600 & 0xff;
+          reply[11] = (1600 >> 8) & 0xff;
+          reply[12] = 1600 & 0xff;
+        } else if (
+          tx.header.commandClass === V2X_COMMANDS.getBatteryLevel.commandClass &&
+          tx.header.commandId === V2X_COMMANDS.getBatteryLevel.commandId
+        ) {
+          reply[8] = 0x00;
+          reply[9] = 0x33;
+        } else if (
+          tx.header.commandClass === V2X_COMMANDS.getDpiStages.commandClass &&
+          tx.header.commandId === V2X_COMMANDS.getDpiStages.commandId
+        ) {
+          reply[8] = 0x01;
+          reply[9] = 1;
+          reply[10] = 1;
+          reply[11] = 1;
+          reply[12] = (1600 >> 8) & 0xff;
+          reply[13] = 1600 & 0xff;
+          reply[14] = (1600 >> 8) & 0xff;
+          reply[15] = 1600 & 0xff;
+        } else if (
+          tx.header.commandClass === V2X_COMMANDS.getPollingRate.commandClass &&
+          tx.header.commandId === V2X_COMMANDS.getPollingRate.commandId
+        ) {
+          reply[8] = 0x01;
+        } else if (
+          tx.header.commandClass === V2X_COMMANDS.getIdleTime.commandClass &&
+          tx.header.commandId === V2X_COMMANDS.getIdleTime.commandId
+        ) {
+          reply[8] = 0x01;
+          reply[9] = 0x2c;
+        } else if (
+          tx.header.commandClass === V2X_COMMANDS.getLowBatteryThreshold.commandClass &&
+          tx.header.commandId === V2X_COMMANDS.getLowBatteryThreshold.commandId
+        ) {
+          reply[8] = 0x0d;
+        } else if (
+          tx.header.commandClass === V2X_COMMANDS.getFirmwareVersion.commandClass &&
+          tx.header.commandId === V2X_COMMANDS.getFirmwareVersion.commandId
+        ) {
+          reply[8] = 1;
+          reply[9] = 2;
+        }
+        reply[0] = RazerStatus.Successful;
+        reply[88] = calculateRazerCrc(reply);
+        return reply;
+      },
+    };
+
+    const client = new V2XDeviceClient(transport);
+    const snapPromise = client.readFullSnapshot();
+    expect(client.isBusy()).toBe(true);
+    await expect(client.pollTelemetry()).resolves.toBeNull();
+    releaseRead();
+    const snap = await snapPromise;
+    expect(snap.firmwareVersion).toBe('v1.2');
+    expect(snap.activeDpi).toEqual({ x: 1600, y: 1600 });
+    expect(dpiAttempts).toBe(3);
+    expect(client.isBusy()).toBe(false);
+  });
+});
+
+function createMockHidDevice(
+  overrides: Partial<MinimalHidDevice> & {
+    collections?: MinimalHidDevice['collections'];
+  } = {},
+): MinimalHidDevice {
+  let opened = overrides.opened ?? false;
+  return {
+    get opened() {
+      return opened;
+    },
+    vendorId: overrides.vendorId ?? 0x1532,
+    productId: overrides.productId ?? 0x009c,
+    productName: overrides.productName ?? 'Razer DeathAdder V2 X HyperSpeed',
+    collections: overrides.collections ?? [],
+    open:
+      overrides.open ??
+      (async () => {
+        opened = true;
+      }),
+    close:
+      overrides.close ??
+      (async () => {
+        opened = false;
+      }),
+    sendFeatureReport: overrides.sendFeatureReport ?? (async () => undefined),
+    receiveFeatureReport:
+      overrides.receiveFeatureReport ?? (async () => new DataView(new ArrayBuffer(90))),
+  };
+}
+
+describe('webhidTransport selection, serialization, and error recovery', () => {
+  it('selects the candidate collection advertising a 90-byte Razer feature report', () => {
+    const consumerDev = createMockHidDevice({
+      collections: [
+        {
+          usagePage: 0x000c,
+          usage: 0x0001,
+          featureReports: [],
+          inputReports: [{ reportId: 0, items: [{ reportSize: 8, reportCount: 15 }] }],
+        },
+      ],
+    });
+    const mouseFeatureDev = createMockHidDevice({
+      collections: [
+        {
+          usagePage: 0x0001,
+          usage: 0x0002,
+          children: [
+            {
+              usagePage: 0x0001,
+              usage: 0x0002,
+              featureReports: [{ reportId: 0, items: [{ reportSize: 8, reportCount: 90 }] }],
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(selectWebHidDevice([consumerDev, mouseFeatureDev])).toBe(mouseFeatureDev);
+    expect(describeWebHidCollections(mouseFeatureDev)[1]?.featureReportByteLength).toBe(91);
+  });
+
+  it('classifies Chromium NotAllowedError DOMException ("Failed to write the feature report.") with bridge recovery guidance', async () => {
+    const blockedErr = new DOMException('Failed to write the feature report.', 'NotAllowedError');
+    const dev = createMockHidDevice({
+      collections: [
+        {
+          usagePage: 0x0001,
+          usage: 0x0002,
+          featureReports: [{ reportId: 0, items: [{ reportSize: 8, reportCount: 90 }] }],
+        },
+      ],
+      sendFeatureReport: async () => {
+        throw blockedErr;
+      },
+    });
+
+    vi.stubGlobal('navigator', {
+      hid: {
+        requestDevice: vi.fn().mockResolvedValue([dev]),
+        getDevices: vi.fn().mockResolvedValue([dev]),
+      },
+    });
+
+    const transport = await connectViaWebHid();
+    await expect(transport.sendFeatureReport(0, new Uint8Array(90))).rejects.toThrow(
+      /Browser WebHID blocked writing the feature report.*0001:0002.*Start-Synapse-Web\.bat.*Connect Bridge/i,
+    );
+    await transport.close?.();
+  });
+
+  it('explains wrong non-feature WebHID interface selection vs protected mouse TLC', () => {
+    const consumerOnly = createMockHidDevice({
+      opened: true,
+      collections: [{ usagePage: 0x000c, usage: 0x0001, featureReports: [] }],
+    });
+    const err = formatWebHidError(
+      new DOMException('Failed to write the feature report.', 'NotAllowedError'),
+      consumerOnly,
+      'writing the feature report',
+    );
+    expect(err.message).toMatch(/000c:0001.*has no 90-byte Feature Report endpoint/i);
+    expect(err.message).toMatch(/Connect Bridge/i);
+
+    const closedErr = formatWebHidError(
+      new DOMException('Device is not open.', 'InvalidStateError'),
+      createMockHidDevice({ opened: false }),
+      'writing the feature report',
+    );
+    expect(closedErr.message).toMatch(/disconnected or closed/i);
+
+    const sleepErr = formatWebHidError(
+      new DOMException('Transfer timed out.', 'NetworkError'),
+      createMockHidDevice({ opened: true }),
+      'writing the feature report',
+    );
+    expect(sleepErr.message).toMatch(/asleep or busy/i);
+  });
+
+  it('serializes concurrent sendFeatureReport and receiveFeatureReport calls on the same WebHID handle', async () => {
+    const events: string[] = [];
+    let releaseFirstSend!: () => void;
+    const firstSendGate = new Promise<void>((resolve) => {
+      releaseFirstSend = resolve;
+    });
+    let sendCount = 0;
+
+    const dev = createMockHidDevice({
+      collections: [
+        {
+          usagePage: 0x0001,
+          usage: 0x0002,
+          featureReports: [{ reportId: 0, items: [{ reportSize: 8, reportCount: 90 }] }],
+        },
+      ],
+      sendFeatureReport: async () => {
+        sendCount++;
+        const id = sendCount;
+        events.push(`send:${id}:start`);
+        if (id === 1) {
+          await firstSendGate;
+        }
+        events.push(`send:${id}:end`);
+      },
+      receiveFeatureReport: async () => {
+        events.push('recv');
+        const buf = new Uint8Array(90);
+        buf[0] = RazerStatus.Successful;
+        return new DataView(buf.buffer);
+      },
+    });
+
+    vi.stubGlobal('navigator', {
+      hid: {
+        requestDevice: vi.fn().mockResolvedValue([dev]),
+        getDevices: vi.fn().mockResolvedValue([dev]),
+      },
+    });
+
+    const transport = await connectViaWebHid();
+    const p1 = transport.sendFeatureReport(0, new Uint8Array(90));
+    const p2 = transport.receiveFeatureReport(0);
+    const p3 = transport.sendFeatureReport(0, new Uint8Array(90));
+
+    await Promise.resolve();
+    expect(events).toEqual(['send:1:start']);
+
+    releaseFirstSend();
+    await Promise.all([p1, p2, p3]);
+    expect(events).toEqual(['send:1:start', 'send:1:end', 'recv', 'send:2:start', 'send:2:end']);
+    await transport.close?.();
   });
 });

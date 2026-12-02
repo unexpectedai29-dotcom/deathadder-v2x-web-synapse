@@ -47,13 +47,17 @@ describe('Razer 90-byte report framing and CRC', () => {
 
 describe('DeathAdder V2 X button mapping codecs', () => {
   it('round-trips mouse, keyboard, DPI, media, hypershift, double click, and disabled bindings', () => {
+    const keyC = findKeyByDomCode('KeyC');
+    expect(keyC).toBeDefined();
+    if (!keyC) return;
+
     const samples = [
       { kind: 'disabled' as const },
       { kind: 'mouse' as const, mouseButtonId: RazerButtonId.MouseButton5 },
       { kind: 'double_click' as const },
       {
         kind: 'keyboard' as const,
-        razerKeyId: findKeyByDomCode('KeyC')!.razerKeyId,
+        razerKeyId: keyC.razerKeyId,
         modifiers: { ctrl: true, shift: false, alt: false, win: false },
       },
       { kind: 'dpi' as const, action: 'CYCLE_UP' as const },
@@ -68,6 +72,69 @@ describe('DeathAdder V2 X button mapping codecs', () => {
       expect(decoded).toEqual(sample);
       expect(formatBindingLabel(decoded).length).toBeGreaterThan(0);
     }
+  });
+
+  it('encodes Right Click -> Keyboard Function -> Q (KeyQ) into a valid 10-arg Razer 0x02/0x0C report and clamps out-of-range clutch/raw sizes', async () => {
+    const keyQ = findKeyByDomCode('KeyQ');
+    expect(keyQ?.razerKeyId).toBe(17);
+
+    const demo = createDemoTransport();
+    const capturedTx: Uint8Array[] = [];
+    const client = new V2XDeviceClient({
+      id: 'demo',
+      displayName: 'Capture Wrapper',
+      isWirelessReceiver: false,
+      sendFeatureReport: async (reportId, payload90) => {
+        capturedTx.push(payload90.slice());
+        await demo.sendFeatureReport(reportId, payload90);
+      },
+      receiveFeatureReport: (reportId) => demo.receiveFeatureReport(reportId),
+    });
+
+    await client.setButtonAssignment(RazerButtonId.RightClick, 'standard', {
+      kind: 'keyboard',
+      razerKeyId: keyQ?.razerKeyId ?? 17,
+      modifiers: { ctrl: false, shift: false, alt: false, win: false },
+    });
+
+    const tx = capturedTx[0];
+    expect(tx).toBeDefined();
+    const parsed = parseRazerReport(tx);
+    expect(parsed.crcValid).toBe(true);
+    expect(parsed.header.commandClass).toBe(0x02);
+    expect(parsed.header.commandId).toBe(0x0c);
+    expect(parsed.header.dataSize).toBe(10);
+    expect(Array.from(parsed.args)).toEqual([0x01, 0x02, 0x00, 0x02, 0x02, 0x00, 17, 0, 0, 0]);
+
+    const layer = await client.getButtonLayerList('standard');
+    expect(layer[RazerButtonId.RightClick]).toEqual({
+      kind: 'keyboard',
+      razerKeyId: 17,
+      modifiers: { ctrl: false, shift: false, alt: false, win: false },
+    });
+
+    const clampedClutch = encodeButtonBinding({
+      kind: 'dpi',
+      action: 'CLUTCH',
+      clutchX: 99999,
+      clutchY: 10,
+    });
+    expect(
+      decodeButtonBinding(clampedClutch.fnId, clampedClutch.dataSize, clampedClutch.dataBytes),
+    ).toEqual({
+      kind: 'dpi',
+      action: 'CLUTCH',
+      clutchX: 14000,
+      clutchY: 100,
+    });
+
+    const boundedRaw = encodeButtonBinding({
+      kind: 'raw',
+      fnId: 0x12,
+      dataSize: 99,
+      payload: [1, 2, 3, 4, 5, 6],
+    });
+    expect(boundedRaw.dataSize).toBe(5);
   });
 });
 

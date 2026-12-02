@@ -339,8 +339,10 @@ export function encodeButtonBinding(binding: ButtonBinding): {
           dataBytes[0] = RazerDpiSubFn.CycleDown;
           return { fnId: RazerFunctionId.Dpi, dataSize: 1, dataBytes };
         case 'CLUTCH': {
-          const x = binding.clutchX ?? 400;
-          const y = binding.clutchY ?? x;
+          const rawX = Number.isFinite(binding.clutchX) ? Number(binding.clutchX) : 400;
+          const rawY = Number.isFinite(binding.clutchY) ? Number(binding.clutchY) : rawX;
+          const x = Math.max(100, Math.min(14000, Math.round(rawX)));
+          const y = Math.max(100, Math.min(14000, Math.round(rawY)));
           dataBytes[0] = RazerDpiSubFn.SensitivityClutch;
           dataBytes[1] = (x >> 8) & 0xff;
           dataBytes[2] = x & 0xff;
@@ -354,6 +356,9 @@ export function encodeButtonBinding(binding: ButtonBinding): {
 
     case 'media': {
       const usage = MEDIA_USAGE_BY_ID[binding.media];
+      if (usage === undefined) {
+        throw new Error(`Unsupported media binding: ${String(binding.media)}`);
+      }
       dataBytes[0] = (usage >> 8) & 0xff;
       dataBytes[1] = usage & 0xff;
       return { fnId: RazerFunctionId.MediaKey, dataSize: 2, dataBytes };
@@ -363,11 +368,13 @@ export function encodeButtonBinding(binding: ButtonBinding): {
       dataBytes[0] = 1;
       return { fnId: RazerFunctionId.Hypershift, dataSize: 1, dataBytes };
 
-    case 'raw':
+    case 'raw': {
+      const boundedLen = Math.max(0, Math.min(5, Math.trunc(binding.dataSize)));
       for (let i = 0; i < Math.min(binding.payload.length, 5); i++) {
         dataBytes[i] = binding.payload[i] & 0xff;
       }
-      return { fnId: binding.fnId, dataSize: binding.dataSize, dataBytes };
+      return { fnId: binding.fnId & 0xff, dataSize: boundedLen, dataBytes };
+    }
   }
 }
 
@@ -465,7 +472,7 @@ export function formatBindingLabel(binding: ButtonBinding): string {
       break;
     }
     case 'media':
-      return MEDIA_LABELS[binding.media];
+      return MEDIA_LABELS[binding.media] ?? `Media (${String(binding.media)})`;
     case 'hypershift':
       return 'Razer Hypershift';
     case 'raw':

@@ -1,13 +1,28 @@
 # Synapse Web — Razer DeathAdder V2 X HyperSpeed Edition (`1532:009C`)
 
+[![Live Website — Open Synapse Web](https://img.shields.io/badge/Live_Website-Open_Synapse_Web-44d62c?style=for-the-badge&logo=githubpages&logoColor=white)](https://unexpectedai29-dotcom.github.io/deathadder-v2x-web-synapse/)
+
+**Permanent Website:** **[https://unexpectedai29-dotcom.github.io/deathadder-v2x-web-synapse/](https://unexpectedai29-dotcom.github.io/deathadder-v2x-web-synapse/)**
+
 Clean-room browser configurator built specifically for the **Razer DeathAdder V2 X HyperSpeed** (`VID 0x1532 / PID 0x009C`) by combining Razer Synapse Web's 90-byte feature report UX & button codec architecture with verified `0x009C` firmware protocol commands.
+
+## How to Open & Connect
+
+1. **Global Browser Preview & Demo Simulator (Anywhere — Desktop, Mobile & Android):**
+   Open [https://unexpectedai29-dotcom.github.io/deathadder-v2x-web-synapse/](https://unexpectedai29-dotcom.github.io/deathadder-v2x-web-synapse/) in any modern browser. When no local bridge or physical mouse is attached (including Android Chrome, which does not ship `navigator.hid`), it launches the full stateful **Demo Simulator (`Virtual 0x009C`)** so you can inspect and test every setting anywhere.
+2. **WebHID Direct (`navigator.hid` on Supported Chrome / Edge Setups):**
+   Click **WebHID Direct** in the left **Hardware Transport** panel on supported Chromium setups (such as macOS, Linux with `udev` HID permissions, or unrestricted desktop Chrome/Edge configurations) to pair with `1532:009C` directly in the browser.
+3. **Windows Local HID Bridge (`Start-Synapse-Web.bat` — Full Hardware Read/Write on Windows):**
+   Windows Chromium blocks WebHID access to Top-Level Mouse collections (`UsagePage 0x0001 / Usage 0x0002`), where DeathAdder V2 X HyperSpeed exposes its 91-byte Feature Report endpoint (`MI_00`). On Windows:
+   - Double-click **`Start-Synapse-Web.bat`** (after `npm ci` and `npm run build` once) to launch the unprivileged local HID bridge (`127.0.0.1:41932`, `desiredAccess = 0`, **no admin elevation required**) and open `http://127.0.0.1:41932/`.
+   - Or keep the bridge running (`Start-Synapse-Web.bat` / `npm run dev:bridge`) and click **Connect Bridge** on the live GitHub Pages site (or visit `https://unexpectedai29-dotcom.github.io/deathadder-v2x-web-synapse/?bridge=1`).
 
 ## Why DeathAdder V2 X HyperSpeed Needs a Local Windows HID Bridge
 
-Flagship Synapse Web mice expose their 91-byte Feature Report endpoint on a non-Mouse HID collection (`UsagePage 0x000C` / `0x0001`), whereas **DeathAdder V2 X HyperSpeed (`1532:009C`)** exposes its sole 91-byte Feature Report endpoint on `MI_00` (`UsagePage 0x0001 / Usage 0x0002`, Mouse). Because Windows Chromium blocks WebHID access to top-level Mouse collections (`0x0001:0x0002`), this app provides:
+Flagship Synapse Web mice expose their 91-byte Feature Report endpoint on a non-Mouse HID collection (`UsagePage 0x000C` / `0x0001`), whereas **DeathAdder V2 X HyperSpeed (`1532:009C`)** exposes its sole 91-byte Feature Report endpoint on `MI_00` (`UsagePage 0x0001 / Usage 0x0002`, Mouse). Because Windows Chromium restricts WebHID writes on top-level Mouse collections (`0x0001:0x0002`), this repository provides:
 
-1. **Windows Local HID Bridge** (`server/bridge.mjs` + `server/RazerHidHelper.cs`): Opens `MI_00` via Win32 `HidD_SetFeature` / `HidD_GetFeature` with `desiredAccess = 0` (**no admin elevation required**) so any desktop browser (`Chrome`, `Edge`, `Firefox`) configures your physical mouse seamlessly over `http://127.0.0.1:41932`.
-2. **Direct Browser WebHID** (`navigator.hid`): Included for unrestricted Chromium builds / Linux `udev` setups.
+1. **Windows Local HID Bridge** (`server/bridge.mjs` + `server/RazerHidHelper.cs`): Opens `MI_00` via Win32 `HidD_SetFeature` / `HidD_GetFeature` with `desiredAccess = 0` (**no admin elevation required**) so any desktop browser (`Chrome`, `Edge`, `Firefox`) configures your physical mouse reliably over `http://127.0.0.1:41932`.
+2. **WebHID Direct** (`navigator.hid`): Included for supported desktop Chrome/Edge and Linux `udev` setups.
 3. **Demo Simulator**: Full stateful virtual `0x009C` firmware mode when no mouse is attached.
 
 ## Verified `0x009C` Protocol Commands
@@ -22,13 +37,18 @@ Flagship Synapse Web mice expose their 91-byte Feature Report endpoint on a non-
 - `0x07 / 0x83` & `0x03`: Get / Set Wireless Idle Sleep Timer (`60..900` seconds / `1..15` minutes)
 - `0x02 / 0x8E` & `0x8C` & `0x0C`: Read / Write all 9 physical inputs (`Left`, `Right`, `Scroll Click`, `Scroll Up/Down`, `MB4`, `MB5`, `DPI+`, `DPI-`) across **Standard** and **Hypershift** layers (Mouse, Keyboard `KEY_ID_*` + modifiers, DPI, Media, Double Click, Razer Hypershift, Disable).
 
-## Quick Start
+## Quick Start (Local Development & Windows Bridge)
 
 ```powershell
-# Build & launch production app + Windows HID bridge (single server on port 41932)
+# Install dependencies and build production bundle once
+npm ci
 npm run build
+
+# Option A: Launch Windows HID Bridge + local app with one click
+.\Start-Synapse-Web.bat
+
+# Option B: Launch from terminal and open http://127.0.0.1:41932
 npm start
-# Open http://127.0.0.1:41932 in your browser
 ```
 
 For hot-reload development (`http://localhost:5173` + bridge on `41932`):

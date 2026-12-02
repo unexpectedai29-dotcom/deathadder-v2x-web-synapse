@@ -37,6 +37,31 @@ jobs:
       - name: Build static site
         run: npm run build
 
+      - name: Add GitHub Pages 404 fallback
+        run: |
+          touch dist/.nojekyll
+          cat <<'EOF' > dist/404.html
+          <!doctype html>
+          <html lang="en" class="dark">
+            <head>
+              <meta charset="UTF-8" />
+              <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+              <title>Redirecting — Synapse Web</title>
+              <meta http-equiv="refresh" content="0; url=/deathadder-v2x-web-synapse/" />
+              <script>
+                (function () {
+                  var target = '/deathadder-v2x-web-synapse/';
+                  var suffix = (window.location.search || '') + (window.location.hash || '');
+                  window.location.replace(target + suffix);
+                })();
+              </script>
+            </head>
+            <body style="background:#101010;color:#f3f3f3;font-family:system-ui,sans-serif;padding:2rem;">
+              <p>Redirecting to <a href="/deathadder-v2x-web-synapse/" style="color:#44d62c;">Synapse Web — Razer DeathAdder V2 X HyperSpeed</a>...</p>
+            </body>
+          </html>
+          EOF
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 

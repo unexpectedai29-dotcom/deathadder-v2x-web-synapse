@@ -138,6 +138,7 @@ export class V2XDeviceClient {
   private readonly transport: HidTransport;
   private queue: Promise<void> = Promise.resolve();
   private pendingOperations = 0;
+  private activeBatches = 0;
   private pollingInFlight = false;
   private traceSeq = 1;
   private traceListeners = new Set<(entry: PacketTraceEntry) => void>();
@@ -151,7 +152,20 @@ export class V2XDeviceClient {
   }
 
   isBusy(): boolean {
-    return this.pendingOperations > 0 || this.pollingInFlight;
+    return this.pendingOperations > 0 || this.activeBatches > 0 || this.pollingInFlight;
+  }
+
+  /**
+   * Marks a multi-command workflow as busy so live telemetry polling cannot
+   * interleave between sequential reads or writes.
+   */
+  async runExclusive<T>(work: () => Promise<T>): Promise<T> {
+    this.activeBatches++;
+    try {
+      return await work();
+    } finally {
+      this.activeBatches = Math.max(0, this.activeBatches - 1);
+    }
   }
 
   onTrace(listener: (entry: PacketTraceEntry) => void): () => void {
@@ -199,10 +213,14 @@ export class V2XDeviceClient {
       const startedAt = performance.now();
 
       for (let outTry = 0; outTry < maxOutAttempts; outTry++) {
+        if (outTry > 0 && this.transport.id !== 'demo') {
+          const backoffMs = this.transport.isWirelessReceiver ? 45 * outTry : 12 * outTry;
+          await sleep(backoffMs);
+        }
+
         await this.transport.sendFeatureReport(0x00, tx);
         if (outDelay > 0) await sleep(outDelay);
 
-        let shouldResendOut = false;
         for (let inTry = 0; inTry < maxInAttempts; inTry++) {
           if (inTry > 0 && inRetryDelay > 0) await sleep(inRetryDelay);
           const rawRx = await this.transport.receiveFeatureReport(0x00);
@@ -215,7 +233,6 @@ export class V2XDeviceClient {
             parsed.header.commandId === spec.commandId;
 
           if (!matched) {
-            shouldResendOut = true;
             break;
           }
 
@@ -246,11 +263,7 @@ export class V2XDeviceClient {
             throw new Error(`${spec.label} is not supported by this firmware`);
           }
 
-          shouldResendOut = true;
           break;
-        }
-
-        if (!shouldResendOut && lastParsed?.header.status === RazerStatus.Busy) {
         }
       }
 
@@ -310,8 +323,13 @@ export class V2XDeviceClient {
 
   async getDpiXY(): Promise<{ x: number; y: number }> {
     const r = await this.sendCommand(V2X_COMMANDS.getDpiXY, [VARSTORE]);
-    const x = (r.args[1] << 8) | r.args[2];
-    const y = (r.args[3] << 8) | r.args[4];
+    if (r.args.length < 5) {
+      throw new Error(`Get Active DPI XY returned truncated payload (${r.args.length} bytes)`);
+    }
+    const rawX = (r.args[1] << 8) | r.args[2];
+    const rawY = (r.args[3] << 8) | r.args[4];
+    const x = clamp(rawX || 800, V2X_MIN_DPI, V2X_MAX_DPI);
+    const y = clamp(rawY || x, V2X_MIN_DPI, V2X_MAX_DPI);
     return { x, y };
   }
 
@@ -338,8 +356,11 @@ export class V2XDeviceClient {
     for (let i = 0; i < count; i++) {
       const off = 3 + i * 7;
       if (off + 4 >= r.args.length) break;
-      const x = (r.args[off + 1] << 8) | r.args[off + 2];
-      const y = (r.args[off + 3] << 8) | r.args[off + 4];
+      const rawX = (r.args[off + 1] << 8) | r.args[off + 2];
+      const rawY = (r.args[off + 3] << 8) | r.args[off + 4];
+      if (rawX === 0 && rawY === 0) continue;
+      const x = clamp(rawX, V2X_MIN_DPI, V2X_MAX_DPI);
+      const y = clamp(rawY || x, V2X_MIN_DPI, V2X_MAX_DPI);
       stages.push({ x, y });
     }
     return {
@@ -467,7 +488,7 @@ export class V2XDeviceClient {
     knownStages?: readonly DpiStage[],
     options?: { busy?: boolean },
   ): Promise<LiveTelemetrySnapshot | null> {
-    if (options?.busy || this.pendingOperations > 0 || this.pollingInFlight) {
+    if (options?.busy || this.isBusy()) {
       return null;
     }
 
@@ -491,32 +512,34 @@ export class V2XDeviceClient {
   }
 
   async readFullSnapshot(): Promise<DeviceSnapshot> {
-    const firmwareVersion = await this.getFirmwareVersion();
-    const serialNumber = await this.getSerialNumber();
-    const battery = await this.getBatteryPercent();
-    const pollingRate = await this.getPollingRate();
-    const activeDpi = await this.getDpiXY();
-    const dpiStages = await this.getDpiStages();
-    const idleTimeSec = await this.getIdleTimeSec();
-    const lowBattery = await this.getLowBatteryThreshold();
-    const profileCount = await this.getProfilesCount();
-    const standard = await this.getButtonLayerList('standard');
-    const hypershift = await this.getButtonLayerList('hypershift');
+    return this.runExclusive(async () => {
+      const firmwareVersion = await this.getFirmwareVersion();
+      const serialNumber = await this.getSerialNumber();
+      const battery = await this.getBatteryPercent();
+      const pollingRate = await this.getPollingRate();
+      const activeDpi = await this.getDpiXY();
+      const dpiStages = await this.getDpiStages();
+      const idleTimeSec = await this.getIdleTimeSec();
+      const lowBattery = await this.getLowBatteryThreshold();
+      const profileCount = await this.getProfilesCount();
+      const standard = await this.getButtonLayerList('standard');
+      const hypershift = await this.getButtonLayerList('hypershift');
 
-    return {
-      firmwareVersion,
-      serialNumber,
-      batteryPercent: battery.percent,
-      batteryRaw: battery.raw,
-      pollingRate,
-      activeDpi,
-      activeStageIndex: dpiStages.activeStageIndex,
-      stages: dpiStages.stages,
-      idleTimeSec,
-      lowBatteryThresholdPercent: lowBattery.percent,
-      lowBatteryRaw: lowBattery.raw,
-      profileCount,
-      buttons: { standard, hypershift },
-    };
+      return {
+        firmwareVersion,
+        serialNumber,
+        batteryPercent: battery.percent,
+        batteryRaw: battery.raw,
+        pollingRate,
+        activeDpi,
+        activeStageIndex: dpiStages.activeStageIndex,
+        stages: dpiStages.stages,
+        idleTimeSec,
+        lowBatteryThresholdPercent: lowBattery.percent,
+        lowBatteryRaw: lowBattery.raw,
+        profileCount,
+        buttons: { standard, hypershift },
+      };
+    });
   }
 }
