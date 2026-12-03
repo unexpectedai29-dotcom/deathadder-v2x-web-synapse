@@ -2,7 +2,8 @@ import { bytesToHex, hexToBytes } from '../protocol/razerReport';
 import type { HidEndpointDescriptor, HidTransport } from '../protocol/v2xDeviceClient';
 
 export const DEFAULT_BRIDGE_ORIGIN = 'http://127.0.0.1:41932';
-const BRIDGE_PROBE_TIMEOUT_MS = 1500;
+export const BRIDGE_PROBE_TIMEOUT_MS = 1500;
+export const BRIDGE_INTERACTIVE_PROBE_TIMEOUT_MS = 5000;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 
 export interface LocationLike {
@@ -20,6 +21,33 @@ export interface NavigatorLike {
     mobile?: boolean;
   };
   hid?: unknown;
+  permissions?: {
+    query?: (descriptor: { name: string }) => Promise<{ state?: string }>;
+  };
+}
+
+export type LocalNetworkPermissionState = 'granted' | 'denied' | 'prompt' | 'unknown';
+
+export type BridgeProbeFailureKind =
+  | 'pna_denied'
+  | 'pna_or_unreachable'
+  | 'unreachable'
+  | 'timeout'
+  | 'insecure_context'
+  | 'invalid_response';
+
+export interface BridgeProbeDiagnostics {
+  ok: boolean;
+  status: BridgeStatusResponse | null;
+  statusUrl: string;
+  failureKind?: BridgeProbeFailureKind;
+  localNetworkPermission?: LocalNetworkPermissionState;
+  errorMessage?: string;
+}
+
+export interface BridgeProbeOptions {
+  timeoutMs?: number;
+  navigatorLike?: NavigatorLike;
 }
 
 export interface PlatformCapabilities {
@@ -137,26 +165,162 @@ async function parseBridgeJsonResponse<T extends { ok?: boolean; error?: string 
   return json;
 }
 
-export async function probeBridgeStatus(
-  locationLike?: LocationLike,
-): Promise<BridgeStatusResponse | null> {
-  const baseUrl = resolveBridgeBaseUrl(locationLike);
+async function queryLocalNetworkPermission(
+  nav: NavigatorLike | undefined = getDefaultNavigator(),
+): Promise<LocalNetworkPermissionState> {
   try {
-    const res = await fetch(`${baseUrl}/api/hid/status`, {
-      cache: 'no-store',
-      signal: AbortSignal.timeout(BRIDGE_PROBE_TIMEOUT_MS),
-    });
-    if (!res.ok || !isJsonResponse(res)) return null;
-    const json = (await res.json()) as Partial<BridgeStatusResponse> | null;
-    return json && typeof json === 'object' && json.ok === true
-      ? (json as BridgeStatusResponse)
-      : null;
+    const permissions = nav?.permissions;
+    const query = permissions?.query;
+    if (!permissions || typeof query !== 'function') return 'unknown';
+    const result = await query.call(permissions, { name: 'local-network-access' });
+    const state = result?.state;
+    if (state === 'granted' || state === 'denied' || state === 'prompt') {
+      return state;
+    }
   } catch {
-    return null;
+    // Browsers without the Local Network Access permission descriptor throw TypeError.
+  }
+  return 'unknown';
+}
+
+export async function probeBridgeDiagnostics(
+  locationLike?: LocationLike,
+  options?: BridgeProbeOptions,
+): Promise<BridgeProbeDiagnostics> {
+  const resolvedLoc = locationLike ?? getDefaultLocation();
+  const resolvedNav = options?.navigatorLike ?? getDefaultNavigator();
+  const baseUrl = resolveBridgeBaseUrl(resolvedLoc);
+  const statusUrl = `${baseUrl}/api/hid/status`;
+  const timeoutMs = options?.timeoutMs ?? BRIDGE_PROBE_TIMEOUT_MS;
+  const caps = getPlatformCapabilities(resolvedNav, resolvedLoc);
+
+  try {
+    const res = await fetch(statusUrl, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok || !isJsonResponse(res)) {
+      return {
+        ok: false,
+        status: null,
+        statusUrl,
+        failureKind: 'invalid_response',
+        errorMessage: `Unexpected response (${res.status}) from ${statusUrl} instead of JSON bridge status.`,
+      };
+    }
+    const json = (await res.json()) as Partial<BridgeStatusResponse> | null;
+    if (!json || typeof json !== 'object' || json.ok !== true) {
+      return {
+        ok: false,
+        status: null,
+        statusUrl,
+        failureKind: 'invalid_response',
+        errorMessage: `Invalid JSON bridge status returned from ${statusUrl}.`,
+      };
+    }
+    return {
+      ok: true,
+      status: json as BridgeStatusResponse,
+      statusUrl,
+    };
+  } catch (err) {
+    if (!caps.isLoopback && !caps.isSecureContext) {
+      return {
+        ok: false,
+        status: null,
+        statusUrl,
+        failureKind: 'insecure_context',
+        errorMessage: `Browser Private Network Access blocks ${statusUrl} from an insecure HTTP origin. Open the HTTPS site or http://127.0.0.1:41932/ directly.`,
+      };
+    }
+
+    const localNetworkPermission = await queryLocalNetworkPermission(resolvedNav);
+    const errName = err instanceof Error ? err.name : '';
+
+    if (errName === 'TimeoutError' || errName === 'AbortError') {
+      return {
+        ok: false,
+        status: null,
+        statusUrl,
+        failureKind: 'timeout',
+        localNetworkPermission,
+        errorMessage: !caps.isLoopback
+          ? `Timed out contacting ${statusUrl}. If your browser is waiting on a "Local network access" / Private Network permission prompt, click Allow and retry.`
+          : `Timed out contacting ${statusUrl}. Check that the local bridge process is running and responsive.`,
+      };
+    }
+
+    if (!caps.isLoopback && localNetworkPermission === 'denied') {
+      return {
+        ok: false,
+        status: null,
+        statusUrl,
+        failureKind: 'pna_denied',
+        localNetworkPermission,
+        errorMessage: `Browser blocked Private Network / Local Network Access to ${statusUrl}. Allow "Local network access" in your browser site settings (address bar icon) and click Retry Bridge.`,
+      };
+    }
+
+    if (!caps.isLoopback && caps.isSecureContext && localNetworkPermission !== 'granted') {
+      return {
+        ok: false,
+        status: null,
+        statusUrl,
+        failureKind: 'pna_or_unreachable',
+        localNetworkPermission,
+        errorMessage: `Windows HID Bridge could not be reached at ${statusUrl}. Download & launch the Windows Bridge locally, or allow your browser's Local network access prompt if it is already running.`,
+      };
+    }
+
+    return {
+      ok: false,
+      status: null,
+      statusUrl,
+      failureKind: 'unreachable',
+      localNetworkPermission,
+      errorMessage: `Windows HID Bridge is not running at ${statusUrl}. Launch the Windows Bridge locally, then click Retry Bridge.`,
+    };
   }
 }
 
-export function createBridgeTransport(locationLike?: LocationLike): HidTransport {
+export async function probeBridgeStatus(
+  locationLike?: LocationLike,
+  options?: BridgeProbeOptions,
+): Promise<BridgeStatusResponse | null> {
+  const result = await probeBridgeDiagnostics(locationLike, options);
+  return result.status;
+}
+
+async function fetchBridgeEndpoint(
+  url: string,
+  init: RequestInit,
+  actionLabel: string,
+  locationLike: LocationLike | undefined,
+  navigatorLike: NavigatorLike | undefined,
+): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (err) {
+    const resolvedLoc = locationLike ?? getDefaultLocation();
+    const resolvedNav = navigatorLike ?? getDefaultNavigator();
+    const caps = getPlatformCapabilities(resolvedNav, resolvedLoc);
+    const permission = await queryLocalNetworkPermission(resolvedNav);
+    if (!caps.isLoopback && permission === 'denied') {
+      throw new Error(
+        `${actionLabel} blocked by browser Private Network / Local Network Access permission at ${url}. Allow "Local network access" in site settings and click Retry Bridge.`,
+      );
+    }
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `${actionLabel} failed: Windows HID Bridge disconnected or unreachable at ${url} (${detail}).`,
+    );
+  }
+}
+
+export function createBridgeTransport(
+  locationLike?: LocationLike,
+  navigatorLike?: NavigatorLike,
+): HidTransport {
   const baseUrl = resolveBridgeBaseUrl(locationLike);
 
   return {
@@ -165,23 +329,35 @@ export function createBridgeTransport(locationLike?: LocationLike): HidTransport
     isWirelessReceiver: true,
 
     async sendFeatureReport(reportId: number, payload90: Uint8Array): Promise<void> {
-      const res = await fetch(`${baseUrl}/api/hid/send`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          reportId,
-          payloadHex: bytesToHex(payload90, ''),
-        }),
-      });
+      const res = await fetchBridgeEndpoint(
+        `${baseUrl}/api/hid/send`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            reportId,
+            payloadHex: bytesToHex(payload90, ''),
+          }),
+        },
+        'HID send',
+        locationLike,
+        navigatorLike,
+      );
       await parseBridgeJsonResponse<{ ok: boolean; error?: string }>(res, 'HID send');
     },
 
     async receiveFeatureReport(reportId: number): Promise<Uint8Array> {
-      const res = await fetch(`${baseUrl}/api/hid/receive`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reportId }),
-      });
+      const res = await fetchBridgeEndpoint(
+        `${baseUrl}/api/hid/receive`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reportId }),
+        },
+        'HID receive',
+        locationLike,
+        navigatorLike,
+      );
       const json = await parseBridgeJsonResponse<{
         ok: boolean;
         payloadHex?: string;
@@ -194,7 +370,7 @@ export function createBridgeTransport(locationLike?: LocationLike): HidTransport
     },
 
     async getEndpoints(): Promise<HidEndpointDescriptor[]> {
-      const status = await probeBridgeStatus(locationLike);
+      const status = await probeBridgeStatus(locationLike, { navigatorLike });
       return status?.endpoints ?? [];
     },
   };

@@ -1,6 +1,7 @@
 import {
   Activity,
   Battery,
+  Download,
   MousePointerClick,
   Pause,
   Play,
@@ -8,7 +9,6 @@ import {
   Sliders,
   Terminal,
   Usb,
-  X,
 } from 'lucide-react';
 import { MotionConfig } from 'motion/react';
 import type React from 'react';
@@ -21,7 +21,6 @@ import {
   ShinyText,
   SpotlightCard,
 } from '@/components/react-bits';
-import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -32,6 +31,12 @@ import { CustomizeTab } from './components/CustomizeTab';
 import { DiagnosticsTab, type SavedV2XProfile } from './components/DiagnosticsTab';
 import { PerformanceTab } from './components/PerformanceTab';
 import { PowerTab } from './components/PowerTab';
+import {
+  type AppBanner,
+  TransportBanner,
+  WINDOWS_BRIDGE_DOWNLOAD_FILENAME,
+  WINDOWS_BRIDGE_DOWNLOAD_URL,
+} from './components/TransportBanner';
 import {
   type ButtonBinding,
   type LayerMode,
@@ -47,9 +52,10 @@ import {
   V2XDeviceClient,
 } from './protocol/v2xDeviceClient';
 import {
+  BRIDGE_INTERACTIVE_PROBE_TIMEOUT_MS,
   createBridgeTransport,
   getPlatformCapabilities,
-  probeBridgeStatus,
+  probeBridgeDiagnostics,
   resolveBridgeBaseUrl,
   shouldAutoProbeBridge,
 } from './transport/bridgeTransport';
@@ -65,7 +71,7 @@ export const App: React.FC = () => {
   const [endpoints, setEndpoints] = useState<HidEndpointDescriptor[]>([]);
   const [traces, setTraces] = useState<PacketTraceEntry[]>([]);
   const [busy, setBusy] = useState<boolean>(false);
-  const [banner, setBanner] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
+  const [banner, setBanner] = useState<AppBanner | null>(null);
   const [bridgeAvailable, setBridgeAvailable] = useState<boolean>(false);
   const [livePaused, setLivePaused] = useState<boolean>(false);
   const [liveRttMs, setLiveRttMs] = useState<number | null>(null);
@@ -89,10 +95,7 @@ export const App: React.FC = () => {
   stagesRef.current = snapshot?.stages;
 
   const attachClient = useCallback(
-    async (
-      nextClient: V2XDeviceClient,
-      options?: { initialBanner?: { kind: 'info' | 'error'; text: string } | null },
-    ) => {
+    async (nextClient: V2XDeviceClient, options?: { initialBanner?: AppBanner | null }) => {
       const epoch = ++connectEpochRef.current;
       const previousClient = clientRef.current;
       const unsubNextTrace = nextClient.onTrace((entry) => {
@@ -170,12 +173,20 @@ export const App: React.FC = () => {
           setLivePaused(false);
           setLiveStatusError(null);
           const errText = err instanceof Error ? err.message : String(err);
+          const isBridgeAttempt = nextClient.getTransport().id === 'bridge';
           setBanner({
             kind: 'error',
-            text:
-              nextClient.getTransport().id === 'bridge'
-                ? `Windows HID Bridge read failed (${errText}) — using Demo Simulator.`
-                : `${errText} — using Demo Simulator.`,
+            text: isBridgeAttempt
+              ? `Windows HID Bridge read failed (${errText}) — using Demo Simulator.`
+              : `${errText} — using Demo Simulator.`,
+            bridgeGuide: isBridgeAttempt
+              ? {
+                  reason: /Local network access|Private Network/i.test(errText)
+                    ? 'pna_denied'
+                    : 'unreachable',
+                  statusUrl: `${resolveBridgeBaseUrl()}/api/hid/status`,
+                }
+              : undefined,
           });
           return;
         }
@@ -190,34 +201,63 @@ export const App: React.FC = () => {
   );
 
   const connectAuto = useCallback(async () => {
-    if (!shouldAutoProbeBridge()) {
+    const caps = getPlatformCapabilities();
+    if (caps.isAndroid || !shouldAutoProbeBridge()) {
       setBridgeAvailable(false);
       await attachClient(new V2XDeviceClient(createDemoTransport()));
       return;
     }
 
     const startEpoch = connectEpochRef.current;
-    const status = await probeBridgeStatus();
+    const probe = await probeBridgeDiagnostics();
     if (connectEpochRef.current !== startEpoch) {
       return;
     }
-    setBridgeAvailable(Boolean(status));
-    if (status?.deviceConnected) {
+    setBridgeAvailable(Boolean(probe.status));
+    if (probe.status?.deviceConnected) {
       await attachClient(new V2XDeviceClient(createBridgeTransport()));
       return;
     }
 
+    if (probe.status && !probe.status.deviceConnected) {
+      await attachClient(new V2XDeviceClient(createDemoTransport()), {
+        initialBanner: {
+          kind: 'info',
+          text: 'Windows HID Bridge is online, but 1532:009C is not plugged in — showing Demo Simulator until the mouse connects.',
+          bridgeGuide: { reason: 'device_missing', statusUrl: probe.statusUrl },
+        },
+      });
+      return;
+    }
+
+    if (!caps.isWindows && caps.isLoopback) {
+      await attachClient(new V2XDeviceClient(createDemoTransport()), {
+        initialBanner: {
+          kind: 'info',
+          text: caps.hasWebHid
+            ? 'Running in Demo Simulator mode. Click WebHID Direct in Chrome or Edge to configure 1532:009C.'
+            : 'Running in Demo Simulator mode. Open this app in Chrome or Edge for WebHID support.',
+        },
+      });
+      return;
+    }
+
+    const isBlockedPrompt =
+      probe.failureKind === 'pna_denied' ||
+      probe.failureKind === 'timeout' ||
+      probe.failureKind === 'insecure_context';
+
     await attachClient(new V2XDeviceClient(createDemoTransport()), {
-      initialBanner:
-        status && !status.deviceConnected
-          ? {
-              kind: 'info',
-              text: 'Windows HID Bridge is online, but 1532:009C is not plugged in — showing Demo Simulator until mouse connects.',
-            }
-          : {
-              kind: 'info',
-              text: 'Running in Demo Simulator mode. Start Start-Synapse-Web.bat or `node server/bridge.mjs` for live Windows HID communication, or try WebHID.',
-            },
+      initialBanner: {
+        kind: isBlockedPrompt ? 'error' : 'info',
+        text:
+          probe.errorMessage ??
+          'Running in Demo Simulator mode. Start the Windows HID Bridge for live hardware access, or use WebHID Direct on macOS/Linux.',
+        bridgeGuide: {
+          reason: probe.failureKind ?? 'unreachable',
+          statusUrl: probe.statusUrl,
+        },
+      },
     });
   }, [attachClient]);
 
@@ -286,6 +326,15 @@ export const App: React.FC = () => {
             text: isFatal
               ? msg
               : `Live telemetry paused after ${consecutiveFailures} failed reads (${msg}). Wake the mouse or check the transport connection, then press Resume.`,
+            bridgeGuide:
+              transportId === 'bridge'
+                ? {
+                    reason: /Local network access|Private Network/i.test(msg)
+                      ? 'pna_denied'
+                      : 'unreachable',
+                    statusUrl: `${resolveBridgeBaseUrl()}/api/hid/status`,
+                  }
+                : undefined,
           });
         }
       }
@@ -300,28 +349,51 @@ export const App: React.FC = () => {
       cancelled = true;
       window.clearInterval(timerId);
     };
-  }, [client, isLiveHardware, livePaused, docHidden]);
+  }, [client, isLiveHardware, livePaused, docHidden, transportId]);
 
   async function handleConnectBridge() {
     setBusyState(true);
     try {
-      const status = await probeBridgeStatus();
-      setBridgeAvailable(Boolean(status));
-      if (!status) {
-        const statusUrl = `${resolveBridgeBaseUrl()}/api/hid/status`;
-        throw new Error(
-          `Windows HID Bridge not reachable at ${statusUrl}. Run Start-Synapse-Web.bat or \`node server/bridge.mjs\` locally, then retry.`,
-        );
+      const probe = await probeBridgeDiagnostics(undefined, {
+        timeoutMs: BRIDGE_INTERACTIVE_PROBE_TIMEOUT_MS,
+      });
+      setBridgeAvailable(Boolean(probe.status));
+      if (!probe.status) {
+        setBanner({
+          kind: 'error',
+          text:
+            probe.errorMessage ??
+            `Windows HID Bridge not reachable at ${probe.statusUrl}. Download and launch the Windows Bridge, then click Retry Bridge.`,
+          bridgeGuide: {
+            reason: probe.failureKind ?? 'unreachable',
+            statusUrl: probe.statusUrl,
+          },
+        });
+        return;
       }
-      if (!status.deviceConnected) {
-        setEndpoints(status.endpoints ?? []);
-        throw new Error(
-          'Bridge running, but Razer DeathAdder V2 X HyperSpeed (1532:009C) was not detected.',
-        );
+      if (!probe.status.deviceConnected) {
+        setEndpoints(probe.status.endpoints ?? []);
+        setBanner({
+          kind: 'error',
+          text: 'Bridge is running, but Razer DeathAdder V2 X HyperSpeed (1532:009C) was not detected.',
+          bridgeGuide: {
+            reason: 'device_missing',
+            statusUrl: probe.statusUrl,
+          },
+        });
+        return;
       }
       await attachClient(new V2XDeviceClient(createBridgeTransport()));
     } catch (err) {
-      setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+      const msg = err instanceof Error ? err.message : String(err);
+      setBanner({
+        kind: 'error',
+        text: msg,
+        bridgeGuide: {
+          reason: /Local network access|Private Network/i.test(msg) ? 'pna_denied' : 'unreachable',
+          statusUrl: `${resolveBridgeBaseUrl()}/api/hid/status`,
+        },
+      });
     } finally {
       setBusyState(false);
     }
@@ -333,7 +405,22 @@ export const App: React.FC = () => {
       const tr = await connectViaWebHid();
       await attachClient(new V2XDeviceClient(tr));
     } catch (err) {
-      setBanner({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
+      const msg = err instanceof Error ? err.message : String(err);
+      const isWinWebHidBlock =
+        platformCaps.isWindows &&
+        /(?:no 90-byte Feature Report endpoint|blocked writing the feature report|blocked reading the feature report|NotAllowedError|SecurityError|Connect Bridge)/i.test(
+          msg,
+        );
+      setBanner({
+        kind: 'error',
+        text: msg,
+        bridgeGuide: isWinWebHidBlock
+          ? {
+              reason: 'webhid_blocked',
+              statusUrl: `${resolveBridgeBaseUrl()}/api/hid/status`,
+            }
+          : undefined,
+      });
     } finally {
       setBusyState(false);
     }
@@ -770,78 +857,141 @@ export const App: React.FC = () => {
                 </div>
                 <p className="px-0.5 text-xs leading-snug text-muted-foreground">
                   {platformCaps.isAndroid
-                    ? 'Android Chrome has no WebHID — Demo mode active.'
+                    ? 'Android Chrome disables WebHID and blocks WebUSB on HID-class mice (0x03). Demo mode active.'
                     : platformCaps.isWindows
-                      ? 'Windows: use Connect Bridge (WebHID blocks mice).'
+                      ? 'Windows: use Connect Bridge (Chrome/Edge block WebHID on Mouse MI_00).'
                       : platformCaps.hasWebHid
-                        ? 'Direct WebHID available on this browser.'
-                        : 'WebHID unavailable here — Demo mode active.'}
+                        ? 'macOS / Linux: use WebHID Direct in Chrome or Edge to configure 1532:009C.'
+                        : 'WebHID requires desktop Chrome or Edge — Demo mode active.'}
                 </p>
-                {(
-                  [
-                    {
-                      id: 'bridge',
-                      label: bridgeAvailable ? 'Live Windows Bridge' : 'Connect Bridge',
-                      disabled: busy,
-                      onClick: handleConnectBridge,
-                      icon: Usb,
-                      title: 'Connect via local Windows HID Bridge (node server/bridge.mjs)',
-                    },
-                    {
-                      id: 'webhid',
-                      label: 'WebHID Direct',
-                      disabled: busy || !platformCaps.hasWebHid,
-                      onClick: handleConnectWebHid,
-                      icon: undefined,
-                      title: platformCaps.hasWebHid
-                        ? platformCaps.isWindows
-                          ? 'Direct browser WebHID picker (Windows Chromium blocks Mouse 0001:0002 feature reports — use Connect Bridge if writes are blocked)'
-                          : 'Direct browser WebHID picker (macOS / Linux)'
+                {(() => {
+                  const bridgeOption = {
+                    id: 'bridge' as const,
+                    label: bridgeAvailable ? 'Live Windows Bridge' : 'Connect Bridge',
+                    subtitle: platformCaps.isAndroid
+                      ? 'Windows PC only'
+                      : !platformCaps.isWindows && !bridgeAvailable
+                        ? 'Windows helper'
+                        : undefined,
+                    recommended: platformCaps.isWindows,
+                    disabled: busy || platformCaps.isAndroid,
+                    onClick: handleConnectBridge,
+                    icon: Usb,
+                    title: platformCaps.isAndroid
+                      ? 'Windows HID Bridge runs on Windows 10/11 PCs only'
+                      : 'Connect via local Windows HID Bridge (127.0.0.1:41932)',
+                  };
+                  const webhidOption = {
+                    id: 'webhid' as const,
+                    label: 'WebHID Direct',
+                    subtitle: platformCaps.isAndroid
+                      ? 'Blocked on Android'
+                      : platformCaps.isWindows
+                        ? 'macOS / Linux'
+                        : !platformCaps.hasWebHid
+                          ? 'Chrome / Edge only'
+                          : undefined,
+                    recommended:
+                      !platformCaps.isWindows && !platformCaps.isAndroid && platformCaps.hasWebHid,
+                    disabled: busy || !platformCaps.hasWebHid,
+                    onClick: handleConnectWebHid,
+                    icon: undefined,
+                    title: platformCaps.hasWebHid
+                      ? platformCaps.isWindows
+                        ? 'Direct browser WebHID picker (macOS / Linux — Windows Chromium blocks Mouse 0001:0002 feature reports; use Connect Bridge on Windows)'
+                        : 'Direct browser WebHID picker (macOS / Linux)'
+                      : platformCaps.isAndroid
+                        ? 'Android Chrome disables WebHID and blocks WebUSB on HID-class mice (0x03)'
                         : 'WebHID is not supported in this browser',
+                  };
+                  const demoOption = {
+                    id: 'demo' as const,
+                    label: 'Demo Simulator',
+                    subtitle: undefined,
+                    recommended: false,
+                    disabled: busy,
+                    onClick: handleConnectDemo,
+                    icon: undefined,
+                    title: undefined,
+                  };
+                  const orderedOptions = platformCaps.isAndroid
+                    ? [demoOption, bridgeOption, webhidOption]
+                    : platformCaps.isWindows
+                      ? [bridgeOption, webhidOption, demoOption]
+                      : [webhidOption, bridgeOption, demoOption];
+
+                  return orderedOptions.map(
+                    ({
+                      id,
+                      label,
+                      subtitle,
+                      recommended,
+                      disabled,
+                      onClick,
+                      icon: Icon,
+                      title,
+                    }) => {
+                      const active = transportId === id;
+                      return (
+                        <div key={id} className="flex flex-col gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={disabled}
+                            onClick={onClick}
+                            title={title}
+                            aria-pressed={active}
+                            className={
+                              active
+                                ? 'h-auto min-h-8 w-full justify-start gap-2 whitespace-normal border-primary/65 bg-primary/12 py-1.5 text-left font-medium text-foreground hover:bg-primary/18 dark:border-primary/65 dark:bg-primary/12 dark:hover:bg-primary/18'
+                                : recommended
+                                  ? 'h-auto min-h-8 w-full justify-start gap-2 whitespace-normal border-primary/65 bg-transparent py-1.5 text-left font-medium text-foreground hover:border-primary/85 hover:bg-primary/10 dark:border-primary/65 dark:bg-transparent dark:hover:border-primary/85 dark:hover:bg-primary/10'
+                                  : 'h-auto min-h-8 w-full justify-start gap-2 whitespace-normal border-[#62666e] bg-transparent py-1.5 text-left font-normal text-muted-foreground hover:border-[#8a9099] hover:bg-white/5 hover:text-foreground dark:border-[#62666e] dark:bg-transparent dark:hover:border-[#8a9099] dark:hover:bg-white/5'
+                            }
+                          >
+                            {Icon && (
+                              <Icon
+                                className={`size-3.5 shrink-0 ${active || recommended ? 'text-primary' : ''}`}
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span className="flex min-w-0 flex-col items-start leading-tight">
+                              <span>{label}</span>
+                              {subtitle && (
+                                <span className="mt-0.5 text-xs font-normal text-muted-foreground">
+                                  {subtitle}
+                                </span>
+                              )}
+                            </span>
+                            {active && (
+                              <span
+                                className="ml-auto size-2 shrink-0 rounded-full bg-primary"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </Button>
+                          {id === 'bridge' &&
+                            platformCaps.isWindows &&
+                            !bridgeAvailable &&
+                            transportId !== 'bridge' && (
+                              <a
+                                href={WINDOWS_BRIDGE_DOWNLOAD_URL}
+                                download={WINDOWS_BRIDGE_DOWNLOAD_FILENAME}
+                                className="inline-flex w-full items-center gap-2 rounded-md border border-[#62666e] bg-[#121212] px-3 py-1.5 text-xs font-medium text-[#dffbd9] transition-colors hover:border-primary/70 hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                              >
+                                <Download
+                                  className="size-3.5 shrink-0 text-primary"
+                                  aria-hidden="true"
+                                />
+                                <span>Download Windows Bridge</span>
+                              </a>
+                            )}
+                        </div>
+                      );
                     },
-                    {
-                      id: 'demo',
-                      label: 'Demo Simulator',
-                      disabled: busy,
-                      onClick: handleConnectDemo,
-                      icon: undefined,
-                      title: undefined,
-                    },
-                  ] as const
-                ).map(({ id, label, disabled, onClick, icon: Icon, title }) => {
-                  const active = transportId === id;
-                  return (
-                    <Button
-                      key={id}
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={disabled}
-                      onClick={onClick}
-                      title={title}
-                      aria-pressed={active}
-                      className={
-                        active
-                          ? 'w-full justify-start gap-2 border-primary/50 bg-primary/12 font-medium text-foreground hover:bg-primary/18 dark:border-primary/50 dark:bg-primary/12 dark:hover:bg-primary/18'
-                          : 'w-full justify-start gap-2 border-border/80 bg-transparent font-normal text-muted-foreground hover:bg-white/5 hover:text-foreground dark:border-border/80 dark:bg-transparent dark:hover:bg-white/5'
-                      }
-                    >
-                      {Icon && (
-                        <Icon
-                          className={`size-3.5 shrink-0 ${active ? 'text-primary' : ''}`}
-                          aria-hidden="true"
-                        />
-                      )}
-                      <span>{label}</span>
-                      {active && (
-                        <span
-                          className="ml-auto size-2 shrink-0 rounded-full bg-primary"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </Button>
                   );
-                })}
+                })()}
               </div>
             </aside>
 
@@ -856,28 +1006,14 @@ export const App: React.FC = () => {
               />
               <main className="relative z-10 min-w-0 p-4 md:h-full md:overflow-y-auto md:p-6">
                 {banner && (
-                  <Alert
-                    role="status"
-                    variant={banner.kind === 'error' ? 'destructive' : 'default'}
-                    className={
-                      banner.kind === 'error'
-                        ? 'mb-4 flex min-w-0 items-start justify-between gap-3 overflow-hidden border-destructive/55 bg-destructive/15 py-2.5 text-red-200 sm:items-center'
-                        : 'mb-4 flex min-w-0 items-start justify-between gap-3 overflow-hidden border-primary/45 bg-primary/10 py-2.5 text-[#dffbd9] sm:items-center'
-                    }
-                  >
-                    <AlertDescription className="block min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-current">
-                      {banner.text}
-                    </AlertDescription>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      onClick={() => setBanner(null)}
-                      className="ml-3 shrink-0"
-                    >
-                      <X className="size-3.5" /> Dismiss
-                    </Button>
-                  </Alert>
+                  <TransportBanner
+                    banner={banner}
+                    busy={busy}
+                    isWindows={platformCaps.isWindows}
+                    isLoopback={platformCaps.isLoopback}
+                    onRetryBridge={handleConnectBridge}
+                    onDismiss={() => setBanner(null)}
+                  />
                 )}
 
                 {!snapshot ? (

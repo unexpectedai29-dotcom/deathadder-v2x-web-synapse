@@ -12,10 +12,12 @@ import {
   V2XDeviceClient,
 } from '../protocol/v2xDeviceClient';
 import {
+  BRIDGE_INTERACTIVE_PROBE_TIMEOUT_MS,
   createBridgeTransport,
   DEFAULT_BRIDGE_ORIGIN,
   getPlatformCapabilities,
   isLoopbackHost,
+  probeBridgeDiagnostics,
   probeBridgeStatus,
   resolveBridgeBaseUrl,
   shouldAutoProbeBridge,
@@ -236,6 +238,101 @@ describe('createBridgeTransport JSON guards', () => {
     expect(bytes).toBeInstanceOf(Uint8Array);
     expect(bytes.length).toBe(90);
     expect(bytes[0]).toBe(0x02);
+  });
+
+  it('distinguishes PNA/Local Network Access permission denial from bridge disconnect on fetch failures', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+
+    const remoteLoc = new URL(
+      'https://unexpectedai29-dotcom.github.io/deathadder-v2x-web-synapse/',
+    );
+    const deniedNav = {
+      permissions: {
+        query: vi.fn().mockResolvedValue({ state: 'denied' }),
+      },
+    };
+    const deniedTransport = createBridgeTransport(remoteLoc, deniedNav);
+    await expect(deniedTransport.sendFeatureReport(0, new Uint8Array(90))).rejects.toThrow(
+      /blocked by browser Private Network \/ Local Network Access permission/i,
+    );
+
+    const grantedNav = {
+      permissions: {
+        query: vi.fn().mockResolvedValue({ state: 'granted' }),
+      },
+    };
+    const unreachableTransport = createBridgeTransport(remoteLoc, grantedNav);
+    await expect(unreachableTransport.receiveFeatureReport(0)).rejects.toThrow(
+      /Windows HID Bridge disconnected or unreachable/i,
+    );
+  });
+});
+
+describe('probeBridgeDiagnostics', () => {
+  it('classifies local-network-access denied on HTTPS vs granted unreachable vs unknown/prompt', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+    const remoteLoc = new URL(
+      'https://unexpectedai29-dotcom.github.io/deathadder-v2x-web-synapse/',
+    );
+
+    const denied = await probeBridgeDiagnostics(remoteLoc, {
+      timeoutMs: BRIDGE_INTERACTIVE_PROBE_TIMEOUT_MS,
+      navigatorLike: {
+        permissions: { query: vi.fn().mockResolvedValue({ state: 'denied' }) },
+      },
+    });
+    expect(denied.ok).toBe(false);
+    expect(denied.failureKind).toBe('pna_denied');
+    expect(denied.localNetworkPermission).toBe('denied');
+    expect(denied.errorMessage).toMatch(/Local network access/i);
+
+    const granted = await probeBridgeDiagnostics(remoteLoc, {
+      navigatorLike: {
+        permissions: { query: vi.fn().mockResolvedValue({ state: 'granted' }) },
+      },
+    });
+    expect(granted.failureKind).toBe('unreachable');
+    expect(granted.localNetworkPermission).toBe('granted');
+
+    const promptOrUnsupported = await probeBridgeDiagnostics(remoteLoc, {
+      navigatorLike: {
+        permissions: { query: vi.fn().mockRejectedValue(new TypeError('Invalid name')) },
+      },
+    });
+    expect(promptOrUnsupported.failureKind).toBe('pna_or_unreachable');
+    expect(promptOrUnsupported.localNetworkPermission).toBe('unknown');
+  });
+
+  it('classifies timeout, insecure HTTP origin, invalid response, and loopback unreachable', async () => {
+    const timeoutErr = new DOMException('signal timed out', 'TimeoutError');
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(timeoutErr)
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(
+        new Response('<html>Not bridge</html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const remoteLoc = new URL(
+      'https://unexpectedai29-dotcom.github.io/deathadder-v2x-web-synapse/',
+    );
+    const timedOut = await probeBridgeDiagnostics(remoteLoc);
+    expect(timedOut.failureKind).toBe('timeout');
+    expect(timedOut.errorMessage).toMatch(/Timed out.*Local network access/i);
+
+    const insecure = await probeBridgeDiagnostics(new URL('http://192.168.1.50:5173/'));
+    expect(insecure.failureKind).toBe('insecure_context');
+
+    const loopbackDown = await probeBridgeDiagnostics(new URL('http://127.0.0.1:41932/'));
+    expect(loopbackDown.failureKind).toBe('unreachable');
+
+    const invalid = await probeBridgeDiagnostics(new URL('http://127.0.0.1:41932/'));
+    expect(invalid.failureKind).toBe('invalid_response');
   });
 });
 

@@ -13,8 +13,39 @@ const exePath = path.join(binDir, 'razer-hid-helper.exe');
 const distDir = path.join(rootDir, 'dist');
 
 const HOST = '127.0.0.1';
-const PORT = Number(process.env.BRIDGE_PORT || process.env.PORT || 41932);
+const rawPort = process.env.BRIDGE_PORT ?? process.env.PORT ?? '41932';
+const PORT = Number(rawPort);
+if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) {
+  throw new Error(`Invalid bridge port: ${rawPort}`);
+}
 const SERVE_DIST = process.argv.includes('--serve-dist');
+
+const GITHUB_PAGES_ORIGIN = 'https://unexpectedai29-dotcom.github.io';
+const GITHUB_PAGES_APP_URL =
+  'https://unexpectedai29-dotcom.github.io/deathadder-v2x-web-synapse/?bridge=1';
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+const EXTRA_ALLOWED_ORIGINS = new Set(
+  String(process.env.BRIDGE_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .map((item) => {
+      try {
+        const parsed = new URL(item);
+        return parsed.origin === item && parsed.protocol === 'https:' ? parsed.origin : null;
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean),
+);
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
 
 function findCscExe() {
   const candidates = [
@@ -91,7 +122,10 @@ class HelperProcess {
       }
       this.pending.clear();
       this.child = null;
-      this.rl = null;
+      if (this.rl) {
+        this.rl.close();
+        this.rl = null;
+      }
     });
   }
 
@@ -119,6 +153,10 @@ class HelperProcess {
   }
 
   stop() {
+    if (this.rl) {
+      this.rl.close();
+      this.rl = null;
+    }
     if (this.child) {
       this.child.kill();
       this.child = null;
@@ -135,6 +173,10 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.zip': 'application/zip',
+  '.txt': 'text/plain; charset=utf-8',
+  '.woff2': 'font/woff2',
 };
 
 function readBody(req) {
@@ -144,7 +186,7 @@ function readBody(req) {
     req.on('data', (chunk) => {
       total += chunk.length;
       if (total > 65536) {
-        reject(new Error('Request body too large'));
+        reject(new HttpError(413, 'Request body too large'));
         req.destroy();
         return;
       }
@@ -153,22 +195,48 @@ function readBody(req) {
     req.on('end', () => {
       try {
         resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
-      } catch (err) {
-        reject(err);
+      } catch {
+        reject(new HttpError(400, 'Invalid JSON body'));
       }
     });
     req.on('error', reject);
   });
 }
 
-const ALLOWED_CORS_ORIGIN_RE =
-  /^(?:https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?|https:\/\/[^\s/?#]+)$/i;
+function isAllowedOrigin(origin) {
+  if (!origin || typeof origin !== 'string') return false;
+  let parsed;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (
+    parsed.origin !== origin ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    parsed.pathname !== '/' ||
+    parsed.search !== '' ||
+    parsed.hash !== ''
+  ) {
+    return false;
+  }
+  const protocol = parsed.protocol.toLowerCase();
+  const hostname = parsed.hostname.toLowerCase();
+  if ((protocol === 'http:' || protocol === 'https:') && LOOPBACK_HOSTNAMES.has(hostname)) {
+    return true;
+  }
+  if (protocol !== 'https:') return false;
+  return parsed.origin === GITHUB_PAGES_ORIGIN || EXTRA_ALLOWED_ORIGINS.has(parsed.origin);
+}
 
 function buildCorsHeaders(origin, { preflight = false } = {}) {
   const headers = {
-    Vary: 'Origin',
+    Vary: preflight
+      ? 'Origin, Access-Control-Request-Method, Access-Control-Request-Headers, Access-Control-Request-Private-Network'
+      : 'Origin',
   };
-  if (origin && ALLOWED_CORS_ORIGIN_RE.test(origin)) {
+  if (origin && isAllowedOrigin(origin)) {
     headers['Access-Control-Allow-Origin'] = origin;
     headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
     headers['Access-Control-Allow-Headers'] = 'Content-Type';
@@ -191,31 +259,73 @@ function sendJson(res, status, data, origin) {
 }
 
 function serveStatic(reqPath, res) {
-  const cleanPath = reqPath === '/' ? '/index.html' : reqPath.split('?')[0];
+  let cleanPath;
+  try {
+    cleanPath = decodeURIComponent(reqPath === '/' ? '/index.html' : reqPath.split('?')[0]);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Malformed URL path');
+    return;
+  }
   const fullPath = path.resolve(distDir, `.${cleanPath}`);
-  if (
-    !fullPath.startsWith(distDir) ||
-    !fs.existsSync(fullPath) ||
-    fs.statSync(fullPath).isDirectory()
-  ) {
+  const insideDist = fullPath === distDir || fullPath.startsWith(`${distDir}${path.sep}`);
+  if (!insideDist || !fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
+    const isAssetOrDownload =
+      cleanPath.startsWith('/downloads/') || cleanPath.startsWith('/assets/');
     const fallback = path.join(distDir, 'index.html');
-    if (fs.existsSync(fallback)) {
+    if (!isAssetOrDownload && fs.existsSync(fallback)) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       fs.createReadStream(fallback).pipe(res);
       return;
     }
-    res.writeHead(404);
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Not found');
     return;
   }
-  const ext = path.extname(fullPath);
+  const ext = path.extname(fullPath).toLowerCase();
   res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
   fs.createReadStream(fullPath).pipe(res);
 }
 
+function sendStandaloneLanding(res, boundPort) {
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Synapse Web — Windows HID Bridge</title>
+  <style>
+    body { background: #101010; color: #f3f3f3; font-family: system-ui, sans-serif; max-width: 640px; margin: 48px auto; padding: 0 20px; line-height: 1.5; }
+    a { color: #44d62c; font-weight: 600; }
+    code { background: #1e1e1e; padding: 2px 6px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1>Windows HID Bridge Running</h1>
+  <p>Listening at <code>http://${HOST}:${boundPort}/api/hid/status</code>.</p>
+  <p><a href="${GITHUB_PAGES_APP_URL}">Open Synapse Web (GitHub Pages) &rarr;</a></p>
+</body>
+</html>`;
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(html);
+}
+
 const server = http.createServer(async (req, res) => {
   const origin = req.headers.origin;
+  const originAllowed = origin ? isAllowedOrigin(origin) : false;
+
   if (req.method === 'OPTIONS') {
+    if (origin && !originAllowed) {
+      res.writeHead(403, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        Vary: 'Origin',
+      });
+      res.end(JSON.stringify({ ok: false, error: 'Origin not allowed' }));
+      return;
+    }
     const headers = {
       'Cache-Control': 'no-store',
       ...buildCorsHeaders(origin, { preflight: true }),
@@ -226,6 +336,22 @@ const server = http.createServer(async (req, res) => {
   }
 
   const urlPath = (req.url || '/').split('?')[0];
+  if (urlPath.startsWith('/api/')) {
+    const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+    if (
+      (origin && !originAllowed) ||
+      (req.method === 'POST' && !origin && fetchSite === 'cross-site')
+    ) {
+      res.writeHead(403, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        Vary: 'Origin',
+      });
+      res.end(JSON.stringify({ ok: false, error: 'Origin not allowed' }));
+      return;
+    }
+  }
+
   try {
     if (req.method === 'GET' && urlPath === '/api/hid/status') {
       const list = await helper.request({ action: 'list' });
@@ -249,6 +375,15 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && urlPath === '/api/hid/send') {
       const body = await readBody(req);
       const reportId = Number(body.reportId ?? 0);
+      if (!Number.isInteger(reportId) || reportId < 0 || reportId > 255) {
+        sendJson(
+          res,
+          400,
+          { ok: false, error: 'reportId must be an integer between 0 and 255' },
+          origin,
+        );
+        return;
+      }
       const payloadHex = String(body.payloadHex || '');
       if (!/^[0-9a-fA-F]{180}$/.test(payloadHex)) {
         sendJson(
@@ -267,6 +402,15 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && urlPath === '/api/hid/receive') {
       const body = await readBody(req);
       const reportId = Number(body.reportId ?? 0);
+      if (!Number.isInteger(reportId) || reportId < 0 || reportId > 255) {
+        sendJson(
+          res,
+          400,
+          { ok: false, error: 'reportId must be an integer between 0 and 255' },
+          origin,
+        );
+        return;
+      }
       const r = await helper.request({ action: 'receive', reportId });
       sendJson(res, r.ok ? 200 : 502, r, origin);
       return;
@@ -283,28 +427,64 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === 'GET' && (urlPath === '/' || urlPath === '/index.html')) {
+      const address = server.address();
+      const boundPort = typeof address === 'object' && address ? address.port : PORT;
+      sendStandaloneLanding(res, boundPort);
+      return;
+    }
+
     sendJson(res, 404, { ok: false, error: 'Unknown route' }, origin);
   } catch (err) {
+    const status = err instanceof HttpError ? err.status : 500;
     sendJson(
       res,
-      500,
+      status,
       { ok: false, error: err instanceof Error ? err.message : String(err) },
       origin,
     );
   }
 });
 
+let shuttingDown = false;
+function shutdown(exitCode = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  helper.stop();
+  server.closeIdleConnections?.();
+  server.close(() => process.exit(exitCode));
+  setTimeout(() => {
+    server.closeAllConnections?.();
+    process.exit(exitCode);
+  }, 750).unref();
+}
+
+server.on('error', (err) => {
+  const code = err && typeof err === 'object' ? err.code : '';
+  if (code === 'EADDRINUSE') {
+    console.error(`[HID Bridge] Port ${PORT} on ${HOST} is already in use.`);
+  } else {
+    console.error(`[HID Bridge] Server error: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  helper.stop();
+  process.exit(1);
+});
+
 ensureHelperCompiled();
 server.listen(PORT, HOST, () => {
-  console.log(`[HID Bridge] Listening at http://${HOST}:${PORT}`);
+  const address = server.address();
+  const boundPort = typeof address === 'object' && address ? address.port : PORT;
+  console.log(`[HID Bridge] Listening at http://${HOST}:${boundPort}`);
   if (SERVE_DIST) {
-    console.log(`[HID Bridge] Open http://${HOST}:${PORT} in your browser`);
+    console.log(`[HID Bridge] Open http://${HOST}:${boundPort} in your browser`);
+  } else {
+    console.log(`[HID Bridge] Open ${GITHUB_PAGES_APP_URL} or click Retry Bridge`);
   }
 });
 
-for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, () => {
-    helper.stop();
-    server.close(() => process.exit(0));
-  });
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP']) {
+  process.on(sig, () => shutdown(0));
 }
+process.on('exit', () => {
+  helper.stop();
+});

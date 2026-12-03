@@ -9,6 +9,9 @@ dist/
 # Native compiled bridge binary (rebuilt locally from server/RazerHidHelper.cs)
 server/bin/
 
+# Generated downloadable Windows bridge bundle (rebuilt on prebuild/predev)
+public/downloads/
+
 # Tests & coverage
 test-results/
 playwright-report/

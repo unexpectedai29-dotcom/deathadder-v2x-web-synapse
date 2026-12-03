@@ -7,11 +7,15 @@
   "scripts": {
     "dev:bridge": "node server/bridge.mjs",
     "dev:web": "vite",
+    "predev": "npm run build:bridge",
     "dev": "node server/dev.mjs",
+    "build:bridge": "node scripts/build-windows-bridge.mjs",
+    "prebuild": "npm run build:bridge",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "start": "node server/bridge.mjs --serve-dist",
     "test": "vitest run src",
+    "test:bridge": "node scripts/verify-bridge.mjs",
     "test:e2e": "playwright test"
   },
   "dependencies": {
